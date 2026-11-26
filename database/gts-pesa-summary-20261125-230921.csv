@@ -1,0 +1,6 @@
+
+﻿Date,"Transaction Type","Handling Status","Transaction Count","Total Amount"
+2026-11-25,payment_received,unclaimed,6,1514.00
+2026-11-25,payment_received,claimed,3,311.00
+2026-11-24,payment_received,unclaimed,3,161.00
+2026-11-23,payment_received,unclaimed,1,530.00

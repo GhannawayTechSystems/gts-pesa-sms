@@ -1,0 +1,18 @@
+
+Options -MultiViews
+RewriteEngine On
+
+# Protect private configuration and include folders
+RewriteRule ^config/ - [F,END]
+RewriteRule ^includes/ - [F,END]
+
+# Protect encryption key files
+<FilesMatch "\.(key|env)$">
+    Require all denied
+</FilesMatch>
+
+# GTS-Pesa API routes
+RewriteRule ^api/sms/incoming/?$ api/sms/incoming.php [END,QSA]
+RewriteRule ^api/sms/heartbeat/?$ api/sms/heartbeat.php [END,QSA]
+RewriteRule ^api/sms/history/?$ api/sms/history.php [END,QSA]
+RewriteRule ^api/app/version/?$ api/app/version.php [END,QSA]
