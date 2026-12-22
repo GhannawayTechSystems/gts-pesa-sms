@@ -17,8 +17,6 @@ if (empty($_SESSION['csrf_token'])) {
 }
 
 $csrfToken = $_SESSION['csrf_token'];
-$success = '';
-$error = '';
 
 function claimsH($value): string
 {
@@ -30,9 +28,9 @@ function claimsCan(string $permission): bool
     return hasPermission($permission);
 }
 
-function claimsRedirect(): void
+function claimsRedirect(string $query = ''): void
 {
-    header('Location: claims.php');
+    header('Location: claims.php' . ($query !== '' ? '?' . $query : ''));
     exit;
 }
 
@@ -64,6 +62,179 @@ function claimsPhoneVariants(string $input): array
     return array_values(array_unique(array_filter($variants)));
 }
 
+/**
+ * Mask transaction codes so full codes are hidden in the UI.
+ */
+function claimsMaskCode(?string $code, int $fallbackId = 0): string
+{
+    $clean = strtoupper(trim((string)$code));
+    if ($clean === '') {
+        return 'TXN-#' . $fallbackId;
+    }
+    if (mb_strlen($clean) <= 3) {
+        return '•••' . $clean;
+    }
+    $tail = mb_substr($clean, -3);
+    return '••••' . $tail;
+}
+
+/**
+ * Ensure customer prompt table exists so prompting works out-of-the-box.
+ */
+function claimsEnsurePromptTable(PDO $pdo): void
+{
+    $pdo->exec("
+        CREATE TABLE IF NOT EXISTS claim_prompts (
+            id INT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+            customer_phone VARCHAR(32) NOT NULL,
+            expected_amount DECIMAL(12,2) NULL,
+            prompt_notes VARCHAR(255) NULL,
+            prompted_by INT UNSIGNED NOT NULL,
+            status ENUM('waiting', 'matched', 'cancelled') NOT NULL DEFAULT 'waiting',
+            matched_transaction_id INT UNSIGNED NULL,
+            matched_claim_id INT UNSIGNED NULL,
+            created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            matched_at DATETIME NULL,
+            INDEX idx_prompt_status (status, created_at)
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+    ");
+}
+
+/**
+ * Auto-claim unclaimed transactions that match an active customer prompt.
+ * Returns count of auto-claimed transactions.
+ */
+function claimsProcessAutoPrompts(PDO $pdo): int
+{
+    claimsEnsurePromptTable($pdo);
+
+    $autoClaimedCount = 0;
+
+    $promptsStmt = $pdo->query("
+        SELECT id, customer_phone, expected_amount, prompt_notes, prompted_by, created_at
+        FROM claim_prompts
+        WHERE status = 'waiting'
+        ORDER BY created_at ASC, id ASC
+        LIMIT 100
+    ");
+    $waitingPrompts = $promptsStmt->fetchAll();
+
+    foreach ($waitingPrompts as $prompt) {
+        $variants = claimsPhoneVariants((string)$prompt['customer_phone']);
+        if (!$variants) {
+            continue;
+        }
+
+        $placeholders = implode(',', array_fill(0, count($variants), '?'));
+        $sql = "
+            SELECT id, transaction_code, sender_phone, amount, transaction_at, handling_status
+            FROM mpesa_transactions
+            WHERE handling_status = 'unclaimed'
+              AND REPLACE(REPLACE(REPLACE(TRIM(sender_phone), '+', ''), ' ', ''), '-', '') IN ($placeholders)
+        ";
+        $params = $variants;
+
+        if ($prompt['expected_amount'] !== null && (float)$prompt['expected_amount'] > 0) {
+            $sql .= " AND ABS(amount - ?) <= 0.01";
+            $params[] = (float)$prompt['expected_amount'];
+        }
+
+        $sql .= " ORDER BY transaction_at DESC, id DESC LIMIT 1";
+
+        $txStmt = $pdo->prepare($sql);
+        $txStmt->execute($params);
+        $tx = $txStmt->fetch();
+
+        if (!$tx) {
+            continue;
+        }
+
+        $pdo->beginTransaction();
+        try {
+            $lockStmt = $pdo->prepare("
+                SELECT id, transaction_code, amount, handling_status
+                FROM mpesa_transactions
+                WHERE id = ? AND handling_status = 'unclaimed'
+                FOR UPDATE
+            ");
+            $lockStmt->execute([(int)$tx['id']]);
+            $lockedTx = $lockStmt->fetch();
+
+            if (!$lockedTx) {
+                $pdo->rollBack();
+                continue;
+            }
+
+            $promptedBy = (int)$prompt['prompted_by'];
+            $autoNote = 'Auto-claimed from customer prompt #' . (int)$prompt['id']
+                . ($prompt['prompt_notes'] ? ' (' . $prompt['prompt_notes'] . ')' : '');
+
+            $insClaim = $pdo->prepare("
+                INSERT INTO claims (
+                    transaction_id,
+                    claimed_by,
+                    claim_notes,
+                    status,
+                    claimed_at
+                ) VALUES (?, ?, ?, 'pending', NOW())
+            ");
+            $insClaim->execute([(int)$lockedTx['id'], $promptedBy, $autoNote]);
+            $newClaimId = (int)$pdo->lastInsertId();
+
+            $updTx = $pdo->prepare("
+                UPDATE mpesa_transactions
+                SET handling_status = 'claimed'
+                WHERE id = ? AND handling_status = 'unclaimed'
+            ");
+            $updTx->execute([(int)$lockedTx['id']]);
+
+            if ($updTx->rowCount() !== 1) {
+                $pdo->rollBack();
+                continue;
+            }
+
+            $insHist = $pdo->prepare("
+                INSERT INTO claim_history (
+                    claim_id, action, action_by, notes, created_at
+                ) VALUES (?, 'created', ?, ?, NOW())
+            ");
+            $insHist->execute([$newClaimId, $promptedBy, $autoNote]);
+
+            $updPrompt = $pdo->prepare("
+                UPDATE claim_prompts
+                SET status = 'matched',
+                    matched_transaction_id = ?,
+                    matched_claim_id = ?,
+                    matched_at = NOW()
+                WHERE id = ? AND status = 'waiting'
+            ");
+            $updPrompt->execute([(int)$lockedTx['id'], $newClaimId, (int)$prompt['id']]);
+
+            $pdo->commit();
+            $autoClaimedCount++;
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->rollBack();
+            }
+            error_log('GTS-Pesa auto-prompt error: ' . $e->getMessage());
+        }
+    }
+
+    return $autoClaimedCount;
+}
+
+/*
+|--------------------------------------------------------------------------
+| Run automatic prompt matching before rendering / handling actions
+|--------------------------------------------------------------------------
+*/
+$autoClaimedNow = 0;
+try {
+    $autoClaimedNow = claimsProcessAutoPrompts($pdo);
+} catch (Throwable $e) {
+    error_log('GTS-Pesa prompt init error: ' . $e->getMessage());
+}
+
 /*
 |--------------------------------------------------------------------------
 | Handle form actions
@@ -81,86 +252,54 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $action = $_POST['action'] ?? '';
         $claimId = (int)($_POST['claim_id'] ?? 0);
         $transactionId = (int)($_POST['transaction_id'] ?? 0);
-        $lookupQuery = trim($_POST['lookup_query'] ?? '');
+        $lastThreeDigits = strtoupper(trim($_POST['last_three_digits'] ?? ''));
+        $customerPhone = trim($_POST['customer_phone'] ?? '');
+        $expectedAmountRaw = trim($_POST['expected_amount'] ?? '');
+        $promptId = (int)($_POST['prompt_id'] ?? 0);
         $notes = trim($_POST['notes'] ?? '');
-
-        $pdo->beginTransaction();
 
         /*
         |--------------------------------------------------------------------------
-        | Create a new claim (by dropdown ID OR transaction code / phone number)
+        | Verify & claim selected SMS/transaction using last 3 digits of code
         |--------------------------------------------------------------------------
         */
-
         if ($action === 'create') {
             if (!claimsCan('claims.create')) {
                 throw new Exception('You do not have permission to create claims.');
             }
 
-            if ($transactionId > 0) {
-                $stmt = $pdo->prepare("
-                    SELECT id, transaction_code, sender_phone, amount, handling_status
-                    FROM mpesa_transactions
-                    WHERE id = ?
-                    FOR UPDATE
-                ");
-                $stmt->execute([$transactionId]);
-                $transaction = $stmt->fetch();
+            if ($transactionId <= 0) {
+                throw new Exception('Please select a date/time-filtered SMS payment first.');
+            }
 
-                if (!$transaction) {
-                    throw new Exception('Transaction not found.');
-                }
-            } elseif ($lookupQuery !== '') {
-                $codeUpper = strtoupper($lookupQuery);
-                $phoneVariants = claimsPhoneVariants($lookupQuery);
+            if (!preg_match('/^[A-Z0-9]{3}$/', $lastThreeDigits)) {
+                throw new Exception('Please enter the exact last 3 characters/digits of the SMS transaction code.');
+            }
 
-                $conditions = ["UPPER(TRIM(transaction_code)) = ?"];
-                $lookupParams = [$codeUpper];
+            $pdo->beginTransaction();
 
-                foreach ($phoneVariants as $variant) {
-                    $conditions[] = "REPLACE(REPLACE(REPLACE(TRIM(sender_phone), '+', ''), ' ', ''), '-', '') = ?";
-                    $lookupParams[] = $variant;
-                }
+            $stmt = $pdo->prepare("
+                SELECT id, transaction_code, sender_phone, amount, handling_status
+                FROM mpesa_transactions
+                WHERE id = ?
+                FOR UPDATE
+            ");
+            $stmt->execute([$transactionId]);
+            $transaction = $stmt->fetch();
 
-                $lookupSql = "
-                    SELECT id, transaction_code, sender_phone, amount, handling_status
-                    FROM mpesa_transactions
-                    WHERE (" . implode(' OR ', $conditions) . ")
-                    ORDER BY
-                        CASE WHEN handling_status = 'unclaimed' THEN 0 ELSE 1 END,
-                        transaction_at DESC,
-                        id DESC
-                    LIMIT 2
-                    FOR UPDATE
-                ";
-
-                $stmt = $pdo->prepare($lookupSql);
-                $stmt->execute($lookupParams);
-                $matches = $stmt->fetchAll();
-
-                if (!$matches) {
-                    throw new Exception('No transaction found matching "' . $lookupQuery . '".');
-                }
-
-                $unclaimedMatches = array_values(array_filter(
-                    $matches,
-                    static fn($row) => ($row['handling_status'] ?? '') === 'unclaimed'
-                ));
-
-                if (count($unclaimedMatches) > 1) {
-                    throw new Exception(
-                        'Multiple unclaimed transactions matched "' . $lookupQuery . '". Please select the exact payment from the dropdown.'
-                    );
-                }
-
-                $transaction = $unclaimedMatches[0] ?? $matches[0];
-                $transactionId = (int)$transaction['id'];
-            } else {
-                throw new Exception('Please select a payment or enter a transaction code or phone number.');
+            if (!$transaction) {
+                throw new Exception('Selected SMS payment was not found.');
             }
 
             if ($transaction['handling_status'] !== 'unclaimed') {
-                throw new Exception('This transaction is already claimed or completed.');
+                throw new Exception('This payment has already been claimed or processed.');
+            }
+
+            $fullCode = strtoupper(trim((string)($transaction['transaction_code'] ?? '')));
+            $actualTail = $fullCode !== '' ? mb_substr($fullCode, -3) : '';
+
+            if ($actualTail === '' || !hash_equals($actualTail, $lastThreeDigits)) {
+                throw new Exception('Last 3 digits did not match the selected SMS payment. Check the SMS and try again.');
             }
 
             $stmt = $pdo->prepare("
@@ -172,11 +311,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     claimed_at
                 ) VALUES (?, ?, ?, 'pending', NOW())
             ");
-
             $stmt->execute([
                 $transactionId,
                 $currentUserId,
-                $notes ?: null
+                $notes ?: ('Verified via last 3 code chars: •••' . $lastThreeDigits)
             ]);
 
             $newClaimId = (int)$pdo->lastInsertId();
@@ -190,7 +328,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $stmt->execute([$transactionId]);
 
             if ($stmt->rowCount() !== 1) {
-                throw new Exception('This transaction was claimed by someone else while submitting.');
+                throw new Exception('This payment was claimed by someone else while submitting.');
             }
 
             $stmt = $pdo->prepare("
@@ -205,35 +343,134 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             $stmt->execute([
                 $newClaimId,
                 $currentUserId,
-                $notes ?: 'Payment claimed for handling.'
+                $notes ?: ('Claimed after verifying last 3 code chars (•••' . $lastThreeDigits . ').')
             ]);
 
-            $claimedCode = $transaction['transaction_code'] ?: ('Transaction #' . $transactionId);
-            $success = 'Payment (' . $claimedCode . ') successfully submitted for claim approval.';
+            $pdo->commit();
+
+            $_SESSION['claims_flash_success'] = 'Verified & claimed payment (' . claimsMaskCode($fullCode, $transactionId) . '). Pending approval.';
+            claimsRedirect();
         }
 
         /*
         |--------------------------------------------------------------------------
-        | Approve a claim
+        | Prompt a customer (auto-claims when matching SMS arrives)
         |--------------------------------------------------------------------------
         */
+        elseif ($action === 'prompt_customer') {
+            if (!claimsCan('claims.create')) {
+                throw new Exception('You do not have permission to prompt customers.');
+            }
 
+            $variants = claimsPhoneVariants($customerPhone);
+            if (!$variants) {
+                throw new Exception('Enter a valid customer phone number (e.g. 0712345678 or 254712345678).');
+            }
+
+            $expectedAmount = null;
+            if ($expectedAmountRaw !== '') {
+                if (!is_numeric($expectedAmountRaw) || (float)$expectedAmountRaw <= 0) {
+                    throw new Exception('Expected amount must be a positive number.');
+                }
+                $expectedAmount = round((float)$expectedAmountRaw, 2);
+            }
+
+            claimsEnsurePromptTable($pdo);
+            $pdo->beginTransaction();
+
+            $insPrompt = $pdo->prepare("
+                INSERT INTO claim_prompts (
+                    customer_phone,
+                    expected_amount,
+                    prompt_notes,
+                    prompted_by,
+                    status,
+                    created_at
+                ) VALUES (?, ?, ?, ?, 'waiting', NOW())
+            ");
+            $insPrompt->execute([
+                $customerPhone,
+                $expectedAmount,
+                $notes ?: null,
+                $currentUserId
+            ]);
+            $newPromptId = (int)$pdo->lastInsertId();
+
+            $pdo->commit();
+
+            $matchedCount = claimsProcessAutoPrompts($pdo);
+
+            if ($matchedCount > 0) {
+                $_SESSION['claims_flash_success'] = 'Customer prompted (' . $customerPhone . ') and matching SMS was automatically claimed for you!';
+            } else {
+                $_SESSION['claims_flash_success'] = 'Prompt #' . $newPromptId . ' active for ' . $customerPhone . '. It will auto-claim as soon as their SMS arrives.';
+            }
+
+            claimsRedirect();
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Sync / check waiting prompts against incoming SMS transactions
+        |--------------------------------------------------------------------------
+        */
+        elseif ($action === 'sync_prompts') {
+            $matchedCount = claimsProcessAutoPrompts($pdo);
+            if ($matchedCount > 0) {
+                $_SESSION['claims_flash_success'] = $matchedCount . ' prompted SMS payment(s) matched and auto-claimed for you.';
+            } else {
+                $_SESSION['claims_flash_success'] = 'Checked waiting prompts — no new matching SMS yet.';
+            }
+            claimsRedirect();
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Cancel a waiting customer prompt
+        |--------------------------------------------------------------------------
+        */
+        elseif ($action === 'cancel_prompt') {
+            claimsEnsurePromptTable($pdo);
+            if ($promptId <= 0) {
+                throw new Exception('Invalid prompt selected.');
+            }
+
+            $stmt = $pdo->prepare("
+                UPDATE claim_prompts
+                SET status = 'cancelled'
+                WHERE id = ?
+                  AND prompted_by = ?
+                  AND status = 'waiting'
+            ");
+            $stmt->execute([$promptId, $currentUserId]);
+
+            $_SESSION['claims_flash_success'] = 'Customer prompt cancelled.';
+            claimsRedirect();
+        }
+
+        /*
+        |--------------------------------------------------------------------------
+        | Approve a claim (only user's own claim)
+        |--------------------------------------------------------------------------
+        */
         elseif ($action === 'approve') {
             if (!claimsCan('claims.approve')) {
                 throw new Exception('You do not have permission to approve claims.');
             }
 
+            $pdo->beginTransaction();
+
             $stmt = $pdo->prepare("
-                SELECT id, transaction_id, status
+                SELECT id, transaction_id, claimed_by, status
                 FROM claims
-                WHERE id = ?
+                WHERE id = ? AND claimed_by = ?
                 FOR UPDATE
             ");
-            $stmt->execute([$claimId]);
+            $stmt->execute([$claimId, $currentUserId]);
             $claim = $stmt->fetch();
 
             if (!$claim || $claim['status'] !== 'pending') {
-                throw new Exception('This claim is not awaiting approval.');
+                throw new Exception('This claim is not awaiting approval or does not belong to you.');
             }
 
             $stmt = $pdo->prepare("
@@ -242,12 +479,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     reviewed_by = ?,
                     review_notes = ?,
                     reviewed_at = NOW()
-                WHERE id = ?
+                WHERE id = ? AND claimed_by = ?
             ");
             $stmt->execute([
                 $currentUserId,
                 $notes ?: null,
-                $claimId
+                $claimId,
+                $currentUserId
             ]);
 
             $stmt = $pdo->prepare("
@@ -261,31 +499,34 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $notes ?: 'Claim approved.'
             ]);
 
-            $success = 'Claim approved successfully.';
+            $pdo->commit();
+            $_SESSION['claims_flash_success'] = 'Claim approved successfully.';
+            claimsRedirect();
         }
 
         /*
         |--------------------------------------------------------------------------
-        | Reject a claim
+        | Reject a claim (only user's own claim)
         |--------------------------------------------------------------------------
         */
-
         elseif ($action === 'reject') {
             if (!claimsCan('claims.reject')) {
                 throw new Exception('You do not have permission to reject claims.');
             }
 
+            $pdo->beginTransaction();
+
             $stmt = $pdo->prepare("
-                SELECT id, transaction_id, status
+                SELECT id, transaction_id, claimed_by, status
                 FROM claims
-                WHERE id = ?
+                WHERE id = ? AND claimed_by = ?
                 FOR UPDATE
             ");
-            $stmt->execute([$claimId]);
+            $stmt->execute([$claimId, $currentUserId]);
             $claim = $stmt->fetch();
 
             if (!$claim || $claim['status'] !== 'pending') {
-                throw new Exception('This claim is not awaiting approval.');
+                throw new Exception('This claim is not awaiting approval or does not belong to you.');
             }
 
             $stmt = $pdo->prepare("
@@ -294,12 +535,13 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     reviewed_by = ?,
                     review_notes = ?,
                     reviewed_at = NOW()
-                WHERE id = ?
+                WHERE id = ? AND claimed_by = ?
             ");
             $stmt->execute([
                 $currentUserId,
                 $notes ?: null,
-                $claimId
+                $claimId,
+                $currentUserId
             ]);
 
             $stmt = $pdo->prepare("
@@ -320,27 +562,30 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $notes ?: 'Claim rejected.'
             ]);
 
-            $success = 'Claim rejected. The payment is available for another staff member.';
+            $pdo->commit();
+            $_SESSION['claims_flash_success'] = 'Claim rejected. The payment is available again.';
+            claimsRedirect();
         }
 
         /*
         |--------------------------------------------------------------------------
-        | Release a claim
+        | Release a claim (only user's own claim)
         |--------------------------------------------------------------------------
         */
-
         elseif ($action === 'release') {
             if (!claimsCan('claims.release')) {
                 throw new Exception('You do not have permission to release claims.');
             }
 
+            $pdo->beginTransaction();
+
             $stmt = $pdo->prepare("
-                SELECT id, transaction_id, status
+                SELECT id, transaction_id, claimed_by, status
                 FROM claims
-                WHERE id = ?
+                WHERE id = ? AND claimed_by = ?
                 FOR UPDATE
             ");
-            $stmt->execute([$claimId]);
+            $stmt->execute([$claimId, $currentUserId]);
             $claim = $stmt->fetch();
 
             if (!$claim || !in_array($claim['status'], ['pending', 'approved'], true)) {
@@ -351,9 +596,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 UPDATE claims
                 SET status = 'released',
                     released_at = NOW()
-                WHERE id = ?
+                WHERE id = ? AND claimed_by = ?
             ");
-            $stmt->execute([$claimId]);
+            $stmt->execute([$claimId, $currentUserId]);
 
             $stmt = $pdo->prepare("
                 UPDATE mpesa_transactions
@@ -373,15 +618,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $notes ?: 'Claim released.'
             ]);
 
-            $success = 'Claim released. The payment can now be claimed by another staff member.';
+            $pdo->commit();
+            $_SESSION['claims_flash_success'] = 'Claim released. The payment can now be claimed again.';
+            claimsRedirect();
         } else {
             throw new Exception('Invalid action.');
         }
-
-        $pdo->commit();
-
-        $_SESSION['claims_flash_success'] = $success;
-        claimsRedirect();
 
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) {
@@ -409,9 +651,13 @@ $error = $_SESSION['claims_flash_error'] ?? '';
 
 unset($_SESSION['claims_flash_success'], $_SESSION['claims_flash_error']);
 
+if ($autoClaimedNow > 0 && $success === '') {
+    $success = $autoClaimedNow . ' prompted customer SMS payment(s) were automatically claimed for you.';
+}
+
 /*
 |--------------------------------------------------------------------------
-| Dashboard statistics
+| Current user's claim statistics
 |--------------------------------------------------------------------------
 */
 
@@ -423,25 +669,21 @@ $stats = [
     'released' => 0
 ];
 
-$stmt = $pdo->query("
-    SELECT handling_status, COUNT(*) AS total
+$stats['unclaimed'] = (int)$pdo->query("
+    SELECT COUNT(*)
     FROM mpesa_transactions
-    GROUP BY handling_status
-");
+    WHERE handling_status = 'unclaimed'
+")->fetchColumn();
 
-foreach ($stmt->fetchAll() as $row) {
-    if ($row['handling_status'] === 'unclaimed') {
-        $stats['unclaimed'] = (int)$row['total'];
-    }
-}
-
-$stmt = $pdo->query("
+$userStatsStmt = $pdo->prepare("
     SELECT status, COUNT(*) AS total
     FROM claims
+    WHERE claimed_by = ?
     GROUP BY status
 ");
+$userStatsStmt->execute([$currentUserId]);
 
-foreach ($stmt->fetchAll() as $row) {
+foreach ($userStatsStmt->fetchAll() as $row) {
     if (isset($stats[$row['status']])) {
         $stats[$row['status']] = (int)$row['total'];
     }
@@ -449,12 +691,14 @@ foreach ($stmt->fetchAll() as $row) {
 
 /*
 |--------------------------------------------------------------------------
-| Search and filters
+| Search, status, and date-range filters (scoped to current user's claims)
 |--------------------------------------------------------------------------
 */
 
 $search = trim($_GET['search'] ?? '');
 $statusFilter = trim($_GET['status'] ?? '');
+$fromDate = trim($_GET['from_date'] ?? '');
+$toDate = trim($_GET['to_date'] ?? '');
 
 $allowedStatuses = ['pending', 'approved', 'rejected', 'released'];
 
@@ -462,22 +706,22 @@ if (!in_array($statusFilter, $allowedStatuses, true)) {
     $statusFilter = '';
 }
 
-$where = [];
-$params = [];
+$fromDateValid = preg_match('/^\d{4}-\d{2}-\d{2}$/', $fromDate) ? $fromDate : '';
+$toDateValid = preg_match('/^\d{4}-\d{2}-\d{2}$/', $toDate) ? $toDate : '';
+
+$where = ["c.claimed_by = ?"];
+$params = [$currentUserId];
 
 if ($search !== '') {
     $where[] = "(
         mt.transaction_code LIKE ?
         OR mt.sender_name LIKE ?
         OR mt.sender_phone LIKE ?
-        OR claimant.full_name LIKE ?
+        OR c.claim_notes LIKE ?
     )";
 
     $term = '%' . $search . '%';
-
-    $params = array_merge($params, [
-        $term, $term, $term, $term
-    ]);
+    $params = array_merge($params, [$term, $term, $term, $term]);
 }
 
 if ($statusFilter !== '') {
@@ -485,11 +729,41 @@ if ($statusFilter !== '') {
     $params[] = $statusFilter;
 }
 
-$whereSql = $where ? 'WHERE ' . implode(' AND ', $where) : '';
+if ($fromDateValid !== '') {
+    $where[] = "c.claimed_at >= ?";
+    $params[] = $fromDateValid . ' 00:00:00';
+}
+
+if ($toDateValid !== '') {
+    $where[] = "c.claimed_at <= ?";
+    $params[] = $toDateValid . ' 23:59:59';
+}
+
+$whereSql = 'WHERE ' . implode(' AND ', $where);
 
 /*
 |--------------------------------------------------------------------------
-| Load claims
+| Total claimed by user within the active filter range
+|--------------------------------------------------------------------------
+*/
+
+$rangeStmt = $pdo->prepare("
+    SELECT
+        COUNT(*) AS total_count,
+        COALESCE(SUM(mt.amount), 0) AS total_amount
+    FROM claims c
+    INNER JOIN mpesa_transactions mt
+        ON mt.id = c.transaction_id
+    $whereSql
+");
+$rangeStmt->execute($params);
+$rangeSummary = $rangeStmt->fetch() ?: ['total_count' => 0, 'total_amount' => 0];
+$filteredClaimCount = (int)($rangeSummary['total_count'] ?? 0);
+$filteredClaimAmount = (float)($rangeSummary['total_amount'] ?? 0);
+
+/*
+|--------------------------------------------------------------------------
+| Load current user's claims
 |--------------------------------------------------------------------------
 */
 
@@ -538,7 +812,7 @@ $claims = $stmt->fetchAll();
 
 /*
 |--------------------------------------------------------------------------
-| Load unclaimed transactions
+| Load unclaimed SMS transactions (with date/time for filtering, code hidden)
 |--------------------------------------------------------------------------
 */
 
@@ -552,38 +826,75 @@ $unclaimedStmt = $pdo->query("
         mt.transaction_at
     FROM mpesa_transactions mt
     WHERE mt.handling_status = 'unclaimed'
-    ORDER BY mt.transaction_at DESC
-    LIMIT 100
+    ORDER BY mt.transaction_at DESC, mt.id DESC
+    LIMIT 150
 ");
 
 $unclaimedTransactions = $unclaimedStmt->fetchAll();
 
 /*
 |--------------------------------------------------------------------------
-| Claim history
+| Load active & recent prompts created by current user
+|--------------------------------------------------------------------------
+*/
+
+$activePrompts = [];
+try {
+    claimsEnsurePromptTable($pdo);
+    $pStmt = $pdo->prepare("
+        SELECT
+            cp.id,
+            cp.customer_phone,
+            cp.expected_amount,
+            cp.prompt_notes,
+            cp.status,
+            cp.created_at,
+            cp.matched_at,
+            u.full_name AS prompted_by_name
+        FROM claim_prompts cp
+        LEFT JOIN users u ON u.id = cp.prompted_by
+        WHERE cp.prompted_by = ?
+          AND cp.status IN ('waiting', 'matched')
+        ORDER BY FIELD(cp.status, 'waiting', 'matched'), cp.created_at DESC
+        LIMIT 20
+    ");
+    $pStmt->execute([$currentUserId]);
+    $activePrompts = $pStmt->fetchAll();
+} catch (Throwable $e) {
+    error_log('GTS-Pesa prompts load error: ' . $e->getMessage());
+}
+
+/*
+|--------------------------------------------------------------------------
+| Claim history for modal pop-up (only for current user's claim)
 |--------------------------------------------------------------------------
 */
 
 $history = [];
+$historyClaimId = 0;
 
 if (isset($_GET['history']) && (int)$_GET['history'] > 0) {
-    $historyStmt = $pdo->prepare("
-        SELECT
-            ch.action,
-            ch.notes,
-            ch.created_at,
-            u.full_name AS action_by_name
-        FROM claim_history ch
-        LEFT JOIN users u ON u.id = ch.action_by
-        WHERE ch.claim_id = ?
-        ORDER BY ch.created_at DESC
+    $requestedHistoryId = (int)$_GET['history'];
+    $verifyOwnStmt = $pdo->prepare("
+        SELECT id FROM claims WHERE id = ? AND claimed_by = ? LIMIT 1
     ");
-
-    $historyStmt->execute([(int)$_GET['history']]);
-    $history = $historyStmt->fetchAll();
-    $historyClaimId = (int)$_GET['history'];
-} else {
-    $historyClaimId = 0;
+    $verifyOwnStmt->execute([$requestedHistoryId, $currentUserId]);
+    if ($verifyOwnStmt->fetchColumn()) {
+        $historyClaimId = $requestedHistoryId;
+        $historyStmt = $pdo->prepare("
+            SELECT
+                ch.action,
+                ch.notes,
+                ch.created_at,
+                u.full_name AS action_by_name
+            FROM claim_history ch
+            LEFT JOIN users u ON u.id = ch.action_by
+            WHERE ch.claim_id = ?
+            ORDER BY ch.created_at DESC
+        ");
+        $historyStmt->execute([$historyClaimId]);
+        $history = $historyStmt->fetchAll();
+    }
 }
 
 function claimStatusClass(string $status): string
@@ -609,12 +920,12 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Payment Claims | GTS-Pesa</title>
+    <title>My Payment Claims | GTS-Pesa</title>
 
     <!-- Modern Typography -->
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
 
     <style>
         :root {
@@ -624,8 +935,8 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
             --accent-light: #e0f2fe;
             --sidebar-bg: #0b192c;
             --sidebar-hover: rgba(255, 255, 255, 0.07);
-            --background: #f1f5f9;
-            --surface: #ffffff;
+            --background: #cae4ff;
+            --surface: #d99a9a00;
             --text-main: #0f172a;
             --text-muted: #64748b;
             --border: #e2e8f0;
@@ -669,6 +980,10 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
             -webkit-font-smoothing: antialiased;
             line-height: 1.5;
             overflow-x: hidden;
+        }
+
+        body.modal-open {
+            overflow: hidden;
         }
 
         a {
@@ -1082,7 +1397,7 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
 
         /* Panels */
         .panel {
-            background: var(--surface);
+            background: #ffe29d4f;
             padding: 22px;
             border-radius: var(--radius-lg);
             margin-bottom: 22px;
@@ -1121,12 +1436,77 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
             border: 1px solid var(--border);
         }
 
-        /* Forms & Controls */
-        .claim-grid {
+        /* Filter Range Summary Banner */
+        .range-summary-bar {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 14px;
+            flex-wrap: wrap;
+            padding: 14px 16px;
+            margin-bottom: 16px;
+            border-radius: 12px;
+            background: #ffd600;
+            border: 1px solid var(--border);
+        }
+
+        .range-summary-stats {
+            display: flex;
+            align-items: center;
+            gap: 20px;
+            flex-wrap: wrap;
+        }
+
+        .range-metric-label {
+            display: block;
+            font-size: 11px;
+            font-weight: 700;
+            text-transform: uppercase;
+            letter-spacing: 0.4px;
+            color: var(--text-muted);
+        }
+
+        .range-metric-value {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 16px;
+            font-weight: 700;
+            color: var(--primary);
+            font-variant-numeric: tabular-nums;
+        }
+
+        /* Two-column action layout on desktop */
+        .two-col-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 20px;
+            margin-bottom: 22px;
+        }
+
+        .two-col-grid > .panel {
+            margin-bottom: 0;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .date-filter-row {
             display: grid;
             grid-template-columns: repeat(3, minmax(0, 1fr));
-            gap: 14px;
+            gap: 10px;
+            margin-bottom: 12px;
+        }
+
+        .verify-row {
+            display: grid;
+            grid-template-columns: minmax(0, 1fr) 160px;
+            gap: 12px;
+            margin-top: 12px;
             align-items: end;
+        }
+
+        .prompt-form-grid {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 12px;
         }
 
         .field-label {
@@ -1141,12 +1521,12 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
             display: flex;
             justify-content: space-between;
             align-items: center;
-            gap: 14px;
+            gap: 12px;
             flex-wrap: wrap;
             margin-top: 16px;
         }
 
-        .lookup-match {
+        .verify-feedback {
             margin-top: 12px;
             padding: 10px 14px;
             border-radius: var(--radius-md);
@@ -1159,11 +1539,17 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
             overflow-wrap: anywhere;
         }
 
-        .lookup-match.visible {
+        .verify-feedback.visible {
             display: block;
         }
 
-        .lookup-match.warn {
+        .verify-feedback.ok {
+            background: var(--green-bg);
+            border-color: #6ee7b7;
+            color: var(--green-text);
+        }
+
+        .verify-feedback.warn {
             background: var(--orange-bg);
             border-color: #fcd34d;
             color: var(--orange-text);
@@ -1171,10 +1557,10 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
 
         .filter-form {
             display: grid;
-            grid-template-columns: minmax(200px, 2fr) minmax(160px, 1fr) auto auto;
+            grid-template-columns: minmax(180px, 1.8fr) minmax(145px, 1fr) minmax(145px, 1fr) minmax(145px, 1fr) auto auto;
             gap: 10px;
-            margin-bottom: 18px;
-            align-items: center;
+            margin-bottom: 16px;
+            align-items: end;
         }
 
         input, select, textarea {
@@ -1189,6 +1575,15 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
             color: var(--text-main);
             min-width: 0;
             transition: all 0.2s ease;
+        }
+
+        .code-last3-input {
+            font-family: 'JetBrains Mono', monospace;
+            font-size: 16px;
+            font-weight: 700;
+            letter-spacing: 4px;
+            text-transform: uppercase;
+            text-align: center;
         }
 
         input:focus, select:focus, textarea:focus {
@@ -1259,6 +1654,31 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
             border-radius: 8px;
         }
 
+        /* Prompt Queue List */
+        .prompt-list {
+            margin-top: 16px;
+            display: flex;
+            flex-direction: column;
+            gap: 8px;
+        }
+
+        .prompt-item {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+            padding: 10px 12px;
+            background: #f8fafc;
+            border: 1px solid var(--border);
+            border-radius: 10px;
+            font-size: 12.5px;
+        }
+
+        .prompt-item-main {
+            min-width: 0;
+            overflow-wrap: anywhere;
+        }
+
         /* Claims Table (Desktop) & Stacked Cards (Phone) */
         .table-wrap {
             width: 100%;
@@ -1282,7 +1702,7 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
         }
 
         th {
-            background: #f8fafc;
+            background: ##c5c5c5;
             color: var(--text-muted);
             font-size: 11px;
             font-weight: 700;
@@ -1327,6 +1747,7 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
         }
 
         .amount {
+            font-family: 'JetBrains Mono', monospace;
             font-weight: 800;
             font-variant-numeric: tabular-nums;
             color: var(--text-main);
@@ -1391,11 +1812,82 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
             margin: 0;
         }
 
-        /* History Timeline */
+        /* Front Pop-Up History Modal */
+        .history-modal-backdrop {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(15, 23, 42, 0.62);
+            backdrop-filter: blur(4px);
+            z-index: 60;
+            align-items: center;
+            justify-content: center;
+            padding: 18px;
+        }
+
+        .history-modal-backdrop.open {
+            display: flex;
+        }
+
+        .history-modal {
+            width: 100%;
+            max-width: 620px;
+            max-height: 85vh;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-lg);
+            box-shadow: var(--shadow-lg);
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            animation: modalPop 0.18s ease-out;
+        }
+
+        @keyframes modalPop {
+            from {
+                opacity: 0;
+                transform: translateY(10px) scale(0.98);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0) scale(1);
+            }
+        }
+
+        .history-modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            padding: 18px 22px;
+            border-bottom: 1px solid var(--border);
+            background: #f8fafc;
+        }
+
+        .history-modal-header h2 {
+            margin: 0;
+            font-size: 17px;
+            font-weight: 800;
+            color: var(--text-main);
+        }
+
+        .history-modal-body {
+            padding: 18px 22px;
+            overflow-y: auto;
+        }
+
+        .history-modal-footer {
+            padding: 14px 22px;
+            border-top: 1px solid var(--border);
+            background: #f8fafc;
+            display: flex;
+            justify-content: flex-end;
+        }
+
         .history-box {
             border-left: 3px solid var(--accent);
-            padding: 14px 16px;
-            margin: 12px 0;
+            padding: 13px 15px;
+            margin: 10px 0;
             background: #f8fafc;
             border-radius: 0 10px 10px 0;
             border-top: 1px solid var(--border);
@@ -1418,10 +1910,10 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
         }
 
         .empty {
-            padding: 36px 20px;
+            padding: 28px 18px;
             text-align: center;
             color: var(--text-muted);
-            font-size: 14px;
+            font-size: 13.5px;
         }
 
         .footer {
@@ -1437,10 +1929,14 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
             .stats {
                 grid-template-columns: repeat(3, minmax(0, 1fr));
             }
+
+            .filter-form {
+                grid-template-columns: repeat(3, minmax(0, 1fr));
+            }
         }
 
-        @media (max-width: 960px) {
-            .claim-grid {
+        @media (max-width: 980px) {
+            .two-col-grid {
                 grid-template-columns: 1fr;
             }
         }
@@ -1494,7 +1990,7 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
             }
 
             tbody tr.claim-row {
-                background: #f8fafc;
+                background: #c5c5c5;
                 border: 1px solid var(--border);
                 border-radius: 14px;
                 padding: 14px 16px;
@@ -1655,9 +2151,11 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
                 margin-bottom: 18px;
             }
 
+            .date-filter-row,
+            .verify-row,
+            .prompt-form-grid,
             .filter-form {
                 grid-template-columns: 1fr;
-                gap: 10px;
             }
 
             .filter-form button,
@@ -1675,7 +2173,7 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
     </style>
 </head>
 
-<body>
+<body class="<?= $historyClaimId > 0 ? 'modal-open' : '' ?>">
 
 <div class="drawer-backdrop" id="drawerBackdrop" onclick="closeSidebar()"></div>
 
@@ -1688,49 +2186,38 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
     <div>GTS<span>-Pesa</span></div>
 </a>
 
-<nav>
+    <nav>
+        <div class="sidebar-label">MAIN MENU</div>
+        <a href="index.php">▦ Dashboard</a>
+        <?php if (hasPermission('sms.view')): ?>
+            <a href="sms_messages.php">✉ SMS Messages</a>
+        <?php endif; ?>
+        <?php if (hasPermission('transactions.view')): ?>
+            <a href="transactions.php">↗ Transactions</a>
+        <?php endif; ?>
+        <?php if (hasPermission('claims.view')): ?>
+            <a href="claims.php" class="active">▤ Claims</a>
+        <?php endif; ?>
+        <?php if (hasPermission('claims.approve')): ?>
+            <a href="approvals.php">✓ Approvals</a>
+        <?php endif; ?>
 
-<div class="sidebar-label">MAIN MENU</div>
-
-<a href="index.php"><span class="nav-icon">▦</span> Dashboard</a>
-
-<?php if (hasPermission('sms.view')): ?>
-<a href="sms_messages.php"><span class="nav-icon">✉</span> SMS Messages</a>
-<?php endif; ?>
-
-<?php if (hasPermission('transactions.view')): ?>
-<a href="transactions.php"><span class="nav-icon">↗</span> Transactions</a>
-<?php endif; ?>
-
-<?php if (hasPermission('claims.view')): ?>
-<a href="claims.php" class="active"><span class="nav-icon">▤</span> Claims</a>
-<?php endif; ?>
-
-<?php if (hasPermission('claims.approve')): ?>
-<a href="approvals.php"><span class="nav-icon">✓</span> Approvals</a>
-<?php endif; ?>
-
-<div class="sidebar-label">MANAGEMENT</div>
-
-<?php if (hasPermission('users.view')): ?>
-<a href="users.php"><span class="nav-icon">♙</span> Users</a>
-<?php endif; ?>
-
-<?php if (hasPermission('roles.manage')): ?>
-<a href="roles.php"><span class="nav-icon">⚙</span> Roles & Permissions</a>
-<?php endif; ?>
-
-<?php if (hasPermission('devices.manage')): ?>
-<a href="devices.php"><span class="nav-icon">▣</span> Android Devices</a>
-<?php endif; ?>
-
-<?php if (hasPermission('reports.view')): ?>
-<a href="reports.php"><span class="nav-icon">▥</span> Reports</a>
-<?php endif; ?>
-
-<a href="../logout.php" class="logout"><span class="nav-icon">↪</span> Logout</a>
-
-</nav>
+        <div class="sidebar-label">MANAGEMENT</div>
+        <?php if (hasPermission('users.view')): ?>
+            <a href="users.php">♙ Users</a>
+        <?php endif; ?>
+        <?php if (hasPermission('roles.manage')): ?>
+            <a href="roles.php">⚙ Roles & Permissions</a>
+        <?php endif; ?>
+        <?php if (hasPermission('devices.manage')): ?>
+            <a href="devices.php">▣ Android Devices</a>
+        <?php endif; ?>
+        <?php if (hasPermission('reports.view')): ?>
+            <a href="reports.php">▥ Reports</a>
+            <a href="claimed.php">▤ Claimed Report</a>
+        <?php endif; ?>
+        <a href="../logout.php" class="logout">↪ Logout</a>
+    </nav>
 </aside>
 
 <div class="content">
@@ -1746,7 +2233,7 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
             onclick="toggleSidebar()"
         >☰</button>
         <div class="topbar-title">
-            <span class="topbar-title-text">Claims Management</span>
+            <span class="topbar-title-text">My Claims</span>
             <span class="live-indicator"><span class="live-dot"></span> Active</span>
         </div>
     </div>
@@ -1761,8 +2248,8 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
 
     <div class="page-heading">
         <div>
-            <h1>Payment Claims</h1>
-            <p>Manage staff responsibility and approvals for received M-Pesa payments.</p>
+            <h1>My Payment Claims</h1>
+            <p>Viewing claims made by <strong><?= claimsH($firstName) ?></strong>. Full transaction codes are hidden.</p>
         </div>
 
         <a class="back-btn" href="index.php">← Back to Dashboard</a>
@@ -1779,7 +2266,35 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
             <span>!</span> <?= claimsH($error) ?>
         </div>
     <?php endif; ?>
-
+        <div class="range-summary-bar">
+            <div class="range-summary-stats">
+                <div>
+                    <span class="range-metric-label">My Claimed Total (Filter Range)</span>
+                    <span class="range-metric-value">KSh <?= number_format($filteredClaimAmount, 2) ?></span>
+                </div>
+                <div>
+                    <span class="range-metric-label">Claims in Range</span>
+                    <span class="range-metric-value"><?= number_format($filteredClaimCount) ?></span>
+                </div>
+            </div>
+            <div class="muted">
+                <?php
+                $rangeParts = [];
+                if ($fromDateValid !== '' || $toDateValid !== '') {
+                    $rangeParts[] = 'Date: ' . ($fromDateValid ?: 'Start') . ' → ' . ($toDateValid ?: 'Now');
+                } else {
+                    $rangeParts[] = 'All Dates';
+                }
+                if ($statusFilter !== '') {
+                    $rangeParts[] = 'Status: ' . ucfirst($statusFilter);
+                }
+                if ($search !== '') {
+                    $rangeParts[] = 'Query: "' . $search . '"';
+                }
+                echo claimsH(implode(' · ', $rangeParts));
+                ?>
+            </div>
+        </div>
     <!-- Statistics -->
 
     <div class="stats">
@@ -1789,148 +2304,232 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
         </div>
 
         <div class="stat">
-            <span>Pending Claims</span>
+            <span>My Pending Claims</span>
             <strong style="color:var(--orange-text)"><?= number_format($stats['pending']) ?></strong>
         </div>
 
         <div class="stat">
-            <span>Approved Claims</span>
+            <span>My Approved Claims</span>
             <strong style="color:var(--green-text)"><?= number_format($stats['approved']) ?></strong>
         </div>
 
         <div class="stat">
-            <span>Rejected Claims</span>
+            <span>My Rejected Claims</span>
             <strong style="color:var(--red-text)"><?= number_format($stats['rejected']) ?></strong>
         </div>
 
         <div class="stat">
-            <span>Released Claims</span>
+            <span>My Released Claims</span>
             <strong><?= number_format($stats['released']) ?></strong>
         </div>
     </div>
 
-    <!-- Create claim -->
-
     <?php if (claimsCan('claims.create')): ?>
-    <div class="panel">
-        <h2>Claim a Payment</h2>
+    <div class="two-col-grid">
 
-        <?php if (!$unclaimedTransactions): ?>
-            <div class="empty">
-                There are currently no unclaimed payments.
+        <!-- Verify SMS by Date/Time + Last 3 Characters -->
+        <div class="panel">
+            <div class="panel-header">
+                <h2>Verify &amp; Claim by SMS Date/Time</h2>
+                <span class="panel-badge">Code Hidden · Last 3 Chars</span>
             </div>
-        <?php else: ?>
 
-            <form method="POST" id="createClaimForm">
-                <input type="hidden" name="csrf_token" value="<?= claimsH($csrfToken) ?>">
-                <input type="hidden" name="action" value="create">
+            <?php if (!$unclaimedTransactions): ?>
+                <div class="empty">
+                    There are currently no unclaimed SMS payments to verify.
+                </div>
+            <?php else: ?>
+                <form method="POST" id="verifyClaimForm">
+                    <input type="hidden" name="csrf_token" value="<?= claimsH($csrfToken) ?>">
+                    <input type="hidden" name="action" value="create">
 
-                <div class="claim-grid">
-                    <div>
-                        <label class="field-label" for="lookup_query">Transaction Code or Phone Number</label>
-                        <input
-                            type="text"
-                            name="lookup_query"
-                            id="lookup_query"
-                            placeholder="e.g. TKP8912XYZ or 0712345678"
-                            autocomplete="off"
-                        >
+                    <label class="field-label">1. Filter Unclaimed SMS by Date &amp; Time</label>
+                    <div class="date-filter-row">
+                        <div>
+                            <label class="muted" for="filter_from_dt">From Date/Time</label>
+                            <input type="datetime-local" id="filter_from_dt">
+                        </div>
+                        <div>
+                            <label class="muted" for="filter_to_dt">To Date/Time</label>
+                            <input type="datetime-local" id="filter_to_dt">
+                        </div>
+                        <div>
+                            <label class="muted" for="filter_sender">Sender / Phone</label>
+                            <input type="text" id="filter_sender" placeholder="Name or 07...">
+                        </div>
                     </div>
 
-                    <div>
-                        <label class="field-label" for="transaction_id">Or Select Unclaimed Payment</label>
-                        <select name="transaction_id" id="transaction_id">
-                            <option value="">Select an unclaimed payment</option>
+                    <div style="margin-top: 10px;">
+                        <label class="field-label" for="transaction_id">2. Select Matching SMS Payment</label>
+                        <select name="transaction_id" id="transaction_id" required>
+                            <option value="">Select a date/time-filtered SMS payment</option>
 
                             <?php foreach ($unclaimedTransactions as $transaction): ?>
+                                <?php
+                                $rawCode = strtoupper(trim((string)($transaction['transaction_code'] ?? '')));
+                                $last3 = $rawCode !== '' ? mb_substr($rawCode, -3) : '';
+                                $txAtRaw = (string)($transaction['transaction_at'] ?? '');
+                                $txIsoLocal = $txAtRaw !== '' ? date('Y-m-d\TH:i', strtotime($txAtRaw)) : '';
+                                $txFormatted = $txAtRaw !== '' ? date('d M Y, H:i', strtotime($txAtRaw)) : 'Time N/A';
+                                ?>
                                 <option
                                     value="<?= (int)$transaction['id'] ?>"
-                                    data-code="<?= claimsH($transaction['transaction_code'] ?? '') ?>"
+                                    data-dt="<?= claimsH($txIsoLocal) ?>"
+                                    data-dt-label="<?= claimsH($txFormatted) ?>"
+                                    data-sender="<?= claimsH($transaction['sender_name'] ?? 'Unknown') ?>"
                                     data-phone="<?= claimsH($transaction['sender_phone'] ?? '') ?>"
-                                    data-sender="<?= claimsH($transaction['sender_name'] ?? '') ?>"
                                     data-amount="<?= number_format((float)$transaction['amount'], 2, '.', '') ?>"
+                                    data-last3="<?= claimsH($last3) ?>"
                                 >
-                                    <?= claimsH($transaction['transaction_code'] ?: 'Transaction #' . $transaction['id']) ?>
-                                    |
-                                    KSh <?= number_format((float)$transaction['amount'], 2) ?>
-                                    |
-                                    <?= claimsH($transaction['sender_name']) ?>
-                                    <?= $transaction['sender_phone'] ? ' (' . claimsH($transaction['sender_phone']) . ')' : '' ?>
+                                    <?= claimsH($txFormatted) ?> | KSh <?= number_format((float)$transaction['amount'], 2) ?> | <?= claimsH($transaction['sender_name'] ?: 'Unknown') ?><?= $transaction['sender_phone'] ? ' (' . claimsH($transaction['sender_phone']) . ')' : '' ?>
                                 </option>
                             <?php endforeach; ?>
                         </select>
                     </div>
 
-                    <div>
-                        <label class="field-label" for="claim_notes">Claim Notes (Optional)</label>
-                        <input
-                            type="text"
-                            name="notes"
-                            id="claim_notes"
-                            placeholder="Reason or additional claim notes"
-                        >
+                    <div class="verify-row">
+                        <div>
+                            <label class="field-label" for="claim_notes">Notes (Optional)</label>
+                            <input
+                                type="text"
+                                name="notes"
+                                id="claim_notes"
+                                placeholder="Order or customer reference"
+                            >
+                        </div>
+
+                        <div>
+                            <label class="field-label" for="last_three_digits">3. Last 3 Chars</label>
+                            <input
+                                type="text"
+                                name="last_three_digits"
+                                id="last_three_digits"
+                                class="code-last3-input"
+                                maxlength="3"
+                                minlength="3"
+                                placeholder="XYZ"
+                                autocomplete="off"
+                                required
+                            >
+                        </div>
                     </div>
-                </div>
 
-                <div id="lookupMatchBox" class="lookup-match" role="status" aria-live="polite"></div>
+                    <div id="verifyFeedback" class="verify-feedback" role="status" aria-live="polite"></div>
 
-                <div class="claim-footer-bar">
-                    <p class="muted" style="margin: 0;">
-                        Enter a transaction code or sender phone number (07..., 01..., or 254...), or choose from the dropdown. Pending claims require approval.
-                    </p>
+                    <div class="claim-footer-bar">
+                        <span class="muted" id="filteredCountText">
+                            Showing <?= count($unclaimedTransactions) ?> unclaimed SMS payment(s)
+                        </span>
 
-                    <button type="submit" class="btn-green">
-                        Submit Claim
-                    </button>
-                </div>
-            </form>
+                        <button type="submit" class="btn-green">
+                            Verify &amp; Claim
+                        </button>
+                    </div>
+                </form>
+            <?php endif; ?>
+        </div>
 
-        <?php endif; ?>
     </div>
     <?php endif; ?>
 
-    <!-- Claims list -->
+    <!-- Current user's claims list & filter-range total -->
 
     <div class="panel">
         <div class="panel-header">
-            <h2>Claims Register</h2>
+            <h2>My Claims Register</h2>
             <span class="panel-badge">
-                Showing <?= count($claims) ?> claim(s)
+                Showing <?= count($claims) ?> of <?= number_format($filteredClaimCount) ?> claim(s)
             </span>
         </div>
 
         <form method="GET" class="filter-form">
-            <input
-                type="text"
-                name="search"
-                placeholder="Search transaction, sender or staff..."
-                value="<?= claimsH($search) ?>"
-            >
+            <div>
+                <label class="muted" for="claims_search">Search</label>
+                <input
+                    type="text"
+                    id="claims_search"
+                    name="search"
+                    placeholder="Sender, phone or notes..."
+                    value="<?= claimsH($search) ?>"
+                >
+            </div>
 
-            <select name="status">
-                <option value="">All claim statuses</option>
-                <?php foreach ($allowedStatuses as $status): ?>
-                    <option
-                        value="<?= claimsH($status) ?>"
-                        <?= $statusFilter === $status ? 'selected' : '' ?>
-                    >
-                        <?= ucfirst($status) ?>
-                    </option>
-                <?php endforeach; ?>
-            </select>
+            <div>
+                <label class="muted" for="claims_status">Status</label>
+                <select id="claims_status" name="status">
+                    <option value="">All statuses</option>
+                    <?php foreach ($allowedStatuses as $status): ?>
+                        <option
+                            value="<?= claimsH($status) ?>"
+                            <?= $statusFilter === $status ? 'selected' : '' ?>
+                        >
+                            <?= ucfirst($status) ?>
+                        </option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
 
-            <button type="submit">Search</button>
+            <div>
+                <label class="muted" for="claims_from_date">From Date</label>
+                <input
+                    type="date"
+                    id="claims_from_date"
+                    name="from_date"
+                    value="<?= claimsH($fromDateValid) ?>"
+                >
+            </div>
+
+            <div>
+                <label class="muted" for="claims_to_date">To Date</label>
+                <input
+                    type="date"
+                    id="claims_to_date"
+                    name="to_date"
+                    value="<?= claimsH($toDateValid) ?>"
+                >
+            </div>
+
+            <button type="submit">Filter</button>
             <a href="claims.php" class="btn btn-grey">Reset</a>
         </form>
+
+        <div class="range-summary-bar">
+            <div class="range-summary-stats">
+                <div>
+                    <span class="range-metric-label">My Claimed Total (Filter Range)</span>
+                    <span class="range-metric-value">KSh <?= number_format($filteredClaimAmount, 2) ?></span>
+                </div>
+                <div>
+                    <span class="range-metric-label">Claims in Range</span>
+                    <span class="range-metric-value"><?= number_format($filteredClaimCount) ?></span>
+                </div>
+            </div>
+            <div class="muted">
+                <?php
+                $rangeParts = [];
+                if ($fromDateValid !== '' || $toDateValid !== '') {
+                    $rangeParts[] = 'Date: ' . ($fromDateValid ?: 'Start') . ' → ' . ($toDateValid ?: 'Now');
+                } else {
+                    $rangeParts[] = 'All Dates';
+                }
+                if ($statusFilter !== '') {
+                    $rangeParts[] = 'Status: ' . ucfirst($statusFilter);
+                }
+                if ($search !== '') {
+                    $rangeParts[] = 'Query: "' . $search . '"';
+                }
+                echo claimsH(implode(' · ', $rangeParts));
+                ?>
+            </div>
+        </div>
 
         <div class="table-wrap">
             <table>
                 <thead>
                     <tr>
-                        <th>Transaction</th>
+                        <th>Ref / SMS Time</th>
                         <th>Amount</th>
                         <th>Sender</th>
-                        <th>Claimed By</th>
                         <th>Claim Date</th>
                         <th>Status</th>
                         <th>Reviewed By</th>
@@ -1941,16 +2540,16 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
                 <tbody>
                 <?php if (!$claims): ?>
                     <tr>
-                        <td colspan="8" class="empty">No claims found.</td>
+                        <td colspan="7" class="empty">No claims found for your account in this filter range.</td>
                     </tr>
                 <?php else: ?>
 
                     <?php foreach ($claims as $claim): ?>
                         <?php $hasNotes = !empty($claim['claim_notes']) || !empty($claim['review_notes']); ?>
                         <tr class="claim-row <?= $hasNotes ? 'has-notes' : '' ?>">
-                            <td data-label="Transaction">
+                            <td data-label="Ref / SMS Time">
                                 <div>
-                                    <span class="txn-code"><?= claimsH($claim['transaction_code'] ?: 'TXN-' . $claim['transaction_id']) ?></span>
+                                    <span class="txn-code"><?= claimsH(claimsMaskCode($claim['transaction_code'] ?? '', (int)$claim['transaction_id'])) ?></span>
                                     <div class="muted" style="margin-top:4px;">
                                         <?= claimsH($claim['transaction_at']) ?>
                                     </div>
@@ -1968,10 +2567,6 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
                                         <?= claimsH($claim['sender_phone']) ?>
                                     </div>
                                 </div>
-                            </td>
-
-                            <td data-label="Claimed By">
-                                <strong><?= claimsH($claim['claimant_name'] ?: 'Unknown') ?></strong>
                             </td>
 
                             <td data-label="Claim Date">
@@ -2030,7 +2625,7 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
 
                         <?php if ($hasNotes): ?>
                             <tr class="notes-row">
-                                <td colspan="8">
+                                <td colspan="7">
                                     <div class="notes-pill">
                                         <?php if ($claim['claim_notes']): ?>
                                             <div>
@@ -2058,46 +2653,9 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
         </div>
 
         <p class="muted" style="margin: 14px 0 0;">
-            Showing the latest 200 claims.
+            Showing your latest 200 claims.
         </p>
     </div>
-
-    <!-- Claim history -->
-
-    <?php if ($historyClaimId > 0): ?>
-    <div class="panel">
-        <div class="panel-header">
-            <h2>History for Claim #<?= $historyClaimId ?></h2>
-            <a href="claims.php" class="btn btn-grey btn-small">✕ Close History</a>
-        </div>
-
-        <?php if (!$history): ?>
-            <div class="empty">No history records found for this claim.</div>
-        <?php else: ?>
-
-            <?php foreach ($history as $event): ?>
-                <div class="history-box">
-                    <strong><?= claimsH(ucfirst($event['action'])) ?></strong>
-
-                    <div class="muted">
-                        By <?= claimsH($event['action_by_name'] ?: 'Unknown user') ?>
-                        &bull;
-                        <?= claimsH($event['created_at']) ?>
-                    </div>
-
-                    <div class="history-note">
-                        <?= claimsH($event['notes']) ?>
-                    </div>
-                </div>
-            <?php endforeach; ?>
-
-        <?php endif; ?>
-
-        <div style="margin-top: 16px;">
-            <a href="claims.php" class="btn btn-grey">Close History</a>
-        </div>
-    </div>
-    <?php endif; ?>
 
 </main>
 
@@ -2106,6 +2664,51 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
 </footer>
 
 </div>
+</div>
+
+<!-- Front Pop-Up History Modal -->
+<div
+    class="history-modal-backdrop <?= $historyClaimId > 0 ? 'open' : '' ?>"
+    id="historyModalBackdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="historyModalTitle"
+    onclick="handleHistoryBackdropClick(event)"
+>
+    <div class="history-modal" onclick="event.stopPropagation()">
+        <div class="history-modal-header">
+            <h2 id="historyModalTitle">History for Claim #<?= $historyClaimId > 0 ? $historyClaimId : '' ?></h2>
+            <button type="button" class="btn btn-grey btn-small" onclick="closeHistoryModal()" aria-label="Close history modal">✕</button>
+        </div>
+
+        <div class="history-modal-body">
+            <?php if ($historyClaimId > 0): ?>
+                <?php if (!$history): ?>
+                    <div class="empty">No history records found for this claim.</div>
+                <?php else: ?>
+                    <?php foreach ($history as $event): ?>
+                        <div class="history-box">
+                            <strong><?= claimsH(ucfirst($event['action'])) ?></strong>
+
+                            <div class="muted">
+                                By <?= claimsH($event['action_by_name'] ?: 'Unknown user') ?>
+                                &bull;
+                                <?= claimsH($event['created_at']) ?>
+                            </div>
+
+                            <div class="history-note">
+                                <?= claimsH($event['notes']) ?>
+                            </div>
+                        </div>
+                    <?php endforeach; ?>
+                <?php endif; ?>
+            <?php endif; ?>
+        </div>
+
+        <div class="history-modal-footer">
+            <button type="button" class="btn btn-grey" onclick="closeHistoryModal()">Close</button>
+        </div>
+    </div>
 </div>
 
 <script>
@@ -2131,120 +2734,170 @@ function closeSidebar() {
     }
 }
 
+function closeHistoryModal() {
+    const modal = document.getElementById('historyModalBackdrop');
+    if (modal) {
+        modal.classList.remove('open');
+    }
+    document.body.classList.remove('modal-open');
+
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('history')) {
+        url.searchParams.delete('history');
+        window.history.replaceState({}, '', url.pathname + (url.searchParams.toString() ? '?' + url.searchParams.toString() : ''));
+    }
+}
+
+function handleHistoryBackdropClick(event) {
+    if (event.target === event.currentTarget) {
+        closeHistoryModal();
+    }
+}
+
 document.addEventListener('keydown', function (event) {
     if (event.key === 'Escape') {
+        closeHistoryModal();
         closeSidebar();
     }
 });
 
-(function initClaimLookup() {
-    const lookupInput = document.getElementById('lookup_query');
+(function initSmsDateTimeAndLast3Verify() {
+    const fromDtInput = document.getElementById('filter_from_dt');
+    const toDtInput = document.getElementById('filter_to_dt');
+    const senderInput = document.getElementById('filter_sender');
     const selectEl = document.getElementById('transaction_id');
-    const matchBox = document.getElementById('lookupMatchBox');
-    const formEl = document.getElementById('createClaimForm');
+    const last3Input = document.getElementById('last_three_digits');
+    const feedbackEl = document.getElementById('verifyFeedback');
+    const countTextEl = document.getElementById('filteredCountText');
+    const formEl = document.getElementById('verifyClaimForm');
 
-    if (!lookupInput || !selectEl || !matchBox || !formEl) {
+    if (!selectEl || !last3Input || !feedbackEl || !formEl) {
         return;
     }
 
-    function normalizePhone(raw) {
-        const digits = (raw || '').replace(/[^\d]/g, '');
-        if (!digits || digits.length < 7) {
-            return [];
-        }
-        const set = new Set([digits]);
-        const m254 = digits.match(/^254([17]\d{8})$/);
-        const m0 = digits.match(/^0([17]\d{8})$/);
-        const mShort = digits.match(/^([17]\d{8})$/);
-
-        if (m254) {
-            set.add('0' + m254[1]);
-            set.add(m254[1]);
-        } else if (m0) {
-            set.add('254' + m0[1]);
-            set.add(m0[1]);
-        } else if (mShort) {
-            set.add('0' + mShort[1]);
-            set.add('254' + mShort[1]);
-        }
-        return Array.from(set);
-    }
-
-    const optionsData = Array.from(selectEl.options)
+    const optionEntries = Array.from(selectEl.options)
         .filter(opt => opt.value !== '')
         .map(opt => ({
-            value: opt.value,
-            code: (opt.dataset.code || '').trim().toUpperCase(),
-            phoneVariants: normalizePhone(opt.dataset.phone || ''),
-            sender: opt.dataset.sender || 'Unknown',
-            amount: opt.dataset.amount || '0.00'
+            option: opt,
+            dt: opt.dataset.dt || '',
+            dtLabel: opt.dataset.dtLabel || '',
+            sender: (opt.dataset.sender || '').toLowerCase(),
+            phone: (opt.dataset.phone || '').toLowerCase(),
+            amount: opt.dataset.amount || '0.00',
+            last3: (opt.dataset.last3 || '').trim().toUpperCase()
         }));
 
-    function hideMatch() {
-        matchBox.textContent = '';
-        matchBox.classList.remove('visible', 'warn');
+    function applyDateTimeFilter() {
+        const fromVal = fromDtInput ? fromDtInput.value : '';
+        const toVal = toDtInput ? toDtInput.value : '';
+        const senderQuery = senderInput ? senderInput.value.trim().toLowerCase() : '';
+
+        let visibleCount = 0;
+
+        optionEntries.forEach(entry => {
+            let show = true;
+            if (fromVal && entry.dt && entry.dt < fromVal) {
+                show = false;
+            }
+            if (toVal && entry.dt && entry.dt > toVal) {
+                show = false;
+            }
+            if (senderQuery) {
+                const matchSender = entry.sender.includes(senderQuery) || entry.phone.includes(senderQuery);
+                if (!matchSender) {
+                    show = false;
+                }
+            }
+
+            entry.option.hidden = !show;
+            entry.option.disabled = !show;
+            if (show) {
+                visibleCount++;
+            }
+        });
+
+        const currentSelected = optionEntries.find(e => e.option.value === selectEl.value);
+        if (currentSelected && currentSelected.option.disabled) {
+            selectEl.value = '';
+        }
+
+        if (countTextEl) {
+            countTextEl.textContent = 'Showing ' + visibleCount + ' of ' + optionEntries.length + ' unclaimed SMS payment(s)';
+        }
+
+        evaluateMatch();
     }
 
-    function evaluateLookup() {
-        const raw = lookupInput.value.trim();
-        if (!raw) {
-            hideMatch();
+    function evaluateMatch() {
+        const selected = optionEntries.find(e => e.option.value === selectEl.value && !e.option.disabled);
+        const typed3 = last3Input.value.trim().toUpperCase();
+
+        feedbackEl.classList.remove('visible', 'ok', 'warn');
+        feedbackEl.textContent = '';
+
+        if (!selected && !typed3) {
             return;
         }
 
-        const codeUpper = raw.toUpperCase();
-        const inputPhones = normalizePhone(raw);
+        if (!selected) {
+            feedbackEl.classList.add('visible', 'warn');
+            feedbackEl.textContent = 'Select a date/time-filtered SMS payment first, then enter its last 3 characters.';
+            return;
+        }
 
-        const matches = optionsData.filter(item => {
-            if (item.code && item.code === codeUpper) {
-                return true;
-            }
-            return item.phoneVariants.some(v => inputPhones.includes(v));
-        });
+        if (typed3.length < 3) {
+            feedbackEl.classList.add('visible');
+            feedbackEl.textContent =
+                'Selected SMS (' + selected.dtLabel + ' · KSh ' +
+                Number(selected.amount).toLocaleString(undefined, { minimumFractionDigits: 2 }) +
+                '). Enter the last 3 characters of the transaction code to verify.';
+            return;
+        }
 
-        if (matches.length === 1) {
-            selectEl.value = matches[0].value;
-            matchBox.classList.remove('warn');
-            matchBox.classList.add('visible');
-            matchBox.textContent =
-                'Matched unclaimed payment: ' +
-                (matches[0].code || 'TXN #' + matches[0].value) +
-                ' · KSh ' + Number(matches[0].amount).toLocaleString(undefined, { minimumFractionDigits: 2 }) +
-                ' · ' + matches[0].sender;
-        } else if (matches.length > 1) {
-            matchBox.classList.add('visible', 'warn');
-            matchBox.textContent =
-                matches.length + ' unclaimed payments match "' + raw + '". Select the exact one from the dropdown.';
+        if (selected.last3 && typed3 === selected.last3) {
+            feedbackEl.classList.add('visible', 'ok');
+            feedbackEl.textContent = '✓ Last 3 characters match this SMS payment. Ready to claim!';
         } else {
-            matchBox.classList.add('visible', 'warn');
-            matchBox.textContent =
-                'No unclaimed payment in the list matches "' + raw + '". Submitting will still check all records.';
+            feedbackEl.classList.add('visible', 'warn');
+            feedbackEl.textContent = 'Last 3 characters do not match the selected SMS payment.';
         }
     }
 
-    lookupInput.addEventListener('input', evaluateLookup);
+    if (fromDtInput) fromDtInput.addEventListener('change', applyDateTimeFilter);
+    if (toDtInput) toDtInput.addEventListener('change', applyDateTimeFilter);
+    if (senderInput) senderInput.addEventListener('input', applyDateTimeFilter);
 
-    selectEl.addEventListener('change', function () {
-        if (selectEl.value !== '') {
-            const chosen = optionsData.find(item => item.value === selectEl.value);
-            if (chosen && lookupInput.value.trim() !== '') {
-                const rawUpper = lookupInput.value.trim().toUpperCase();
-                const rawPhones = normalizePhone(lookupInput.value.trim());
-                const matchesInput = (chosen.code === rawUpper) || chosen.phoneVariants.some(v => rawPhones.includes(v));
-                if (!matchesInput) {
-                    lookupInput.value = '';
-                    hideMatch();
-                }
-            }
-        }
+    selectEl.addEventListener('change', evaluateMatch);
+    last3Input.addEventListener('input', function () {
+        last3Input.value = last3Input.value.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 3);
+        evaluateMatch();
     });
 
     formEl.addEventListener('submit', function (e) {
-        if (!lookupInput.value.trim() && !selectEl.value) {
+        const selected = optionEntries.find(e => e.option.value === selectEl.value && !e.option.disabled);
+        const typed3 = last3Input.value.trim().toUpperCase();
+
+        if (!selected) {
             e.preventDefault();
-            matchBox.classList.add('visible', 'warn');
-            matchBox.textContent = 'Enter a transaction code or phone number, or select an unclaimed payment.';
-            lookupInput.focus();
+            feedbackEl.classList.add('visible', 'warn');
+            feedbackEl.textContent = 'Please select an SMS payment from the list.';
+            selectEl.focus();
+            return;
+        }
+
+        if (typed3.length !== 3) {
+            e.preventDefault();
+            feedbackEl.classList.add('visible', 'warn');
+            feedbackEl.textContent = 'Please enter all 3 last characters of the transaction code.';
+            last3Input.focus();
+            return;
+        }
+
+        if (selected.last3 && typed3 !== selected.last3) {
+            e.preventDefault();
+            feedbackEl.classList.add('visible', 'warn');
+            feedbackEl.textContent = 'Last 3 characters do not match this SMS payment.';
+            last3Input.focus();
         }
     });
 })();

@@ -311,7 +311,7 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
     --accent-light: #e0f2fe;
     --sidebar-bg: #0b192c;
     --sidebar-hover: rgba(255, 255, 255, 0.07);
-    --background: #f1f5f9;
+    --background: #cae4ff;
     --surface: #ffffff;
     --text-main: #0f172a;
     --text-muted: #64748b;
@@ -1398,49 +1398,38 @@ tbody tr:hover {
     <div>GTS<span>-Pesa</span></div>
 </a>
 
-<nav>
+    <nav>
+        <div class="sidebar-label">MAIN MENU</div>
+        <a href="index.php">▦ Dashboard</a>
+        <?php if (hasPermission('sms.view')): ?>
+            <a href="sms_messages.php">✉ SMS Messages</a>
+        <?php endif; ?>
+        <?php if (hasPermission('transactions.view')): ?>
+            <a href="transactions.php">↗ Transactions</a>
+        <?php endif; ?>
+        <?php if (hasPermission('claims.view')): ?>
+            <a href="claims.php">▤ Claims</a>
+        <?php endif; ?>
+        <?php if (hasPermission('claims.approve')): ?>
+            <a href="approvals.php">✓ Approvals</a>
+        <?php endif; ?>
 
-<div class="sidebar-label">MAIN MENU</div>
-
-<a href="index.php"><span class="nav-icon">▦</span> Dashboard</a>
-
-<?php if (hasPermission('sms.view')): ?>
-<a href="sms_messages.php"><span class="nav-icon">✉</span> SMS Messages</a>
-<?php endif; ?>
-
-<?php if (hasPermission('transactions.view')): ?>
-<a href="transactions.php"><span class="nav-icon">↗</span> Transactions</a>
-<?php endif; ?>
-
-<?php if (hasPermission('claims.view')): ?>
-<a href="claims.php"><span class="nav-icon">▤</span> Claims</a>
-<?php endif; ?>
-
-<?php if (hasPermission('claims.approve')): ?>
-<a href="approvals.php"><span class="nav-icon">✓</span> Approvals</a>
-<?php endif; ?>
-
-<div class="sidebar-label">MANAGEMENT</div>
-
-<?php if (hasPermission('users.view')): ?>
-<a href="users.php"><span class="nav-icon">♙</span> Users</a>
-<?php endif; ?>
-
-<?php if (hasPermission('roles.manage')): ?>
-<a href="roles.php"><span class="nav-icon">⚙</span> Roles & Permissions</a>
-<?php endif; ?>
-
-<?php if (hasPermission('devices.manage')): ?>
-<a href="devices.php" class="active"><span class="nav-icon">▣</span> Android Devices</a>
-<?php endif; ?>
-
-<?php if (hasPermission('reports.view')): ?>
-<a href="reports.php"><span class="nav-icon">▥</span> Reports</a>
-<?php endif; ?>
-
-<a href="../logout.php" class="logout"><span class="nav-icon">↪</span> Logout</a>
-
-</nav>
+        <div class="sidebar-label">MANAGEMENT</div>
+        <?php if (hasPermission('users.view')): ?>
+            <a href="users.php">♙ Users</a>
+        <?php endif; ?>
+        <?php if (hasPermission('roles.manage')): ?>
+            <a href="roles.php">⚙ Roles & Permissions</a>
+        <?php endif; ?>
+        <?php if (hasPermission('devices.manage')): ?>
+            <a href="devices.php" class="active">▣ Android Devices</a>
+        <?php endif; ?>
+        <?php if (hasPermission('reports.view')): ?>
+            <a href="reports.php">▥ Reports</a>
+            <a href="claimed.php">▤ Claimed Report</a>
+        <?php endif; ?>
+        <a href="../logout.php" class="logout">↪ Logout</a>
+    </nav>
 </aside>
 
 <div class="content">

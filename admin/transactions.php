@@ -230,7 +230,7 @@ $transactions = $stmt->fetchAll();
 
 /*
 |--------------------------------------------------------------------------
-| Transaction details
+| Transaction details (for front pop-up modal)
 |--------------------------------------------------------------------------
 */
 
@@ -284,16 +284,34 @@ if ($detailId > 0) {
 
 /*
 |--------------------------------------------------------------------------
-| Pagination URL helper
+| Pagination & modal URL helpers
 |--------------------------------------------------------------------------
 */
 
 function txnPageUrl(int $page): string
 {
     $query = $_GET;
+    unset($query['details']);
     $query['page'] = $page;
 
     return 'transactions.php?' . http_build_query($query);
+}
+
+function txnDetailsUrl(int $id, int $page): string
+{
+    $query = $_GET;
+    $query['page'] = $page;
+    $query['details'] = $id;
+
+    return 'transactions.php?' . http_build_query($query);
+}
+
+function txnCloseDetailsUrl(): string
+{
+    $query = $_GET;
+    unset($query['details']);
+
+    return 'transactions.php' . ($query ? '?' . http_build_query($query) : '');
 }
 
 $firstName = $_SESSION['full_name'] ?? 'Administrator';
@@ -320,7 +338,7 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
             --accent-light: #e0f2fe;
             --sidebar-bg: #0b192c;
             --sidebar-hover: rgba(255, 255, 255, 0.07);
-            --background: #f1f5f9;
+            --background: #cae4ff;
             --surface: #ffffff;
             --text-main: #0f172a;
             --text-muted: #64748b;
@@ -365,6 +383,10 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
             -webkit-font-smoothing: antialiased;
             line-height: 1.5;
             overflow-x: hidden;
+        }
+
+        body.modal-open {
+            overflow: hidden;
         }
 
         a {
@@ -690,6 +712,13 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
         .muted {
             color: var(--text-muted);
             font-size: 12px;
+        }
+
+        .small {
+            display: block;
+            color: var(--text-muted);
+            font-size: 11.5px;
+            margin-top: 2px;
         }
 
         /* Stats Grid */
@@ -1100,15 +1129,92 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
             color: white;
         }
 
-        /* Details Section */
+        /* Front Pop-Up Details Modal */
+        .details-modal-backdrop {
+            display: none;
+            position: fixed;
+            inset: 0;
+            background: rgba(15, 23, 42, 0.62);
+            backdrop-filter: blur(4px);
+            -webkit-backdrop-filter: blur(4px);
+            z-index: 60;
+            align-items: center;
+            justify-content: center;
+            padding: 18px;
+        }
+
+        .details-modal-backdrop.open {
+            display: flex;
+        }
+
+        .details-modal {
+            width: 100%;
+            max-width: 780px;
+            max-height: 88vh;
+            background: var(--surface);
+            border: 1px solid var(--border);
+            border-radius: var(--radius-lg);
+            box-shadow: var(--shadow-lg);
+            display: flex;
+            flex-direction: column;
+            overflow: hidden;
+            animation: modalPop 0.18s ease-out;
+        }
+
+        @keyframes modalPop {
+            from {
+                opacity: 0;
+                transform: translateY(12px) scale(0.98);
+            }
+            to {
+                opacity: 1;
+                transform: translateY(0) scale(1);
+            }
+        }
+
+        .details-modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            gap: 12px;
+            padding: 16px 22px;
+            border-bottom: 1px solid var(--border);
+            background: #f8fafc;
+            flex-shrink: 0;
+        }
+
+        .details-modal-header h2 {
+            margin: 0;
+            font-size: 17px;
+            font-weight: 800;
+            color: var(--text-main);
+        }
+
+        .details-modal-body {
+            padding: 20px 22px;
+            overflow-y: auto;
+            -webkit-overflow-scrolling: touch;
+            flex: 1;
+        }
+
+        .details-modal-footer {
+            padding: 14px 22px;
+            border-top: 1px solid var(--border);
+            background: #f8fafc;
+            display: flex;
+            justify-content: flex-end;
+            gap: 10px;
+            flex-shrink: 0;
+        }
+
         .detail-grid {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
             gap: 12px;
         }
 
         .detail-item {
-            padding: 13px 15px;
+            padding: 12px 14px;
             background: #f8fafc;
             border: 1px solid var(--border);
             border-radius: 10px;
@@ -1123,7 +1229,7 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
             text-transform: uppercase;
             letter-spacing: 0.5px;
             color: var(--text-muted);
-            margin-bottom: 6px;
+            margin-bottom: 5px;
         }
 
         .detail-item strong {
@@ -1132,13 +1238,13 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
             color: var(--text-main);
         }
 
-        .panel h3 {
-            font-size: 14px;
+        .details-modal-body h3 {
+            font-size: 13px;
             font-weight: 700;
             text-transform: uppercase;
             letter-spacing: 0.5px;
             color: var(--text-muted);
-            margin: 20px 0 10px;
+            margin: 18px 0 10px;
         }
 
         .error-box {
@@ -1155,13 +1261,13 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
             background: #0b192c;
             color: #e0f2fe;
             font-family: 'JetBrains Mono', monospace;
-            padding: 16px;
+            padding: 14px 16px;
             border-radius: 10px;
             border: 1px solid #1e3a5f;
             font-size: 12px;
             line-height: 1.6;
             overflow-x: auto;
-            margin: 0 0 18px;
+            margin: 0;
         }
 
         .empty {
@@ -1312,8 +1418,9 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
                 grid-template-columns: 1fr;
             }
 
-            .detail-grid {
-                grid-template-columns: 1fr;
+            .txn-mobile-footer .btn-small {
+                padding: 9px 14px;
+                font-size: 13px;
             }
 
             .pagination {
@@ -1325,6 +1432,35 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
             .pagination-links {
                 justify-content: center;
             }
+
+            /* Mobile Modal Sheet */
+            .details-modal-backdrop {
+                padding: 0;
+                align-items: flex-end;
+            }
+
+            .details-modal {
+                max-width: 100%;
+                max-height: 92vh;
+                border-bottom-left-radius: 0;
+                border-bottom-right-radius: 0;
+            }
+
+            .details-modal-header,
+            .details-modal-body,
+            .details-modal-footer {
+                padding-left: 15px;
+                padding-right: 15px;
+            }
+
+            .detail-grid {
+                grid-template-columns: 1fr;
+                gap: 10px;
+            }
+
+            .details-modal-footer .btn {
+                width: 100%;
+            }
         }
 
         @media (max-width: 400px) {
@@ -1335,7 +1471,7 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
     </style>
 </head>
 
-<body>
+<body class="<?= $detailId > 0 ? 'modal-open' : '' ?>">
 
 <div class="drawer-backdrop" id="drawerBackdrop" onclick="closeSidebar()"></div>
 
@@ -1348,49 +1484,38 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
     <div>GTS<span>-Pesa</span></div>
 </a>
 
-<nav>
+    <nav>
+        <div class="sidebar-label">MAIN MENU</div>
+        <a href="index.php">▦ Dashboard</a>
+        <?php if (hasPermission('sms.view')): ?>
+            <a href="sms_messages.php">✉ SMS Messages</a>
+        <?php endif; ?>
+        <?php if (hasPermission('transactions.view')): ?>
+            <a href="transactions.php" class="active">↗ Transactions</a>
+        <?php endif; ?>
+        <?php if (hasPermission('claims.view')): ?>
+            <a href="claims.php">▤ Claims</a>
+        <?php endif; ?>
+        <?php if (hasPermission('claims.approve')): ?>
+            <a href="approvals.php">✓ Approvals</a>
+        <?php endif; ?>
 
-<div class="sidebar-label">MAIN MENU</div>
-
-<a href="index.php"><span class="nav-icon">▦</span> Dashboard</a>
-
-<?php if (hasPermission('sms.view')): ?>
-<a href="sms_messages.php"><span class="nav-icon">✉</span> SMS Messages</a>
-<?php endif; ?>
-
-<?php if (hasPermission('transactions.view')): ?>
-<a href="transactions.php" class="active"><span class="nav-icon">↗</span> Transactions</a>
-<?php endif; ?>
-
-<?php if (hasPermission('claims.view')): ?>
-<a href="claims.php"><span class="nav-icon">▤</span> Claims</a>
-<?php endif; ?>
-
-<?php if (hasPermission('claims.approve')): ?>
-<a href="approvals.php"><span class="nav-icon">✓</span> Approvals</a>
-<?php endif; ?>
-
-<div class="sidebar-label">MANAGEMENT</div>
-
-<?php if (hasPermission('users.view')): ?>
-<a href="users.php"><span class="nav-icon">♙</span> Users</a>
-<?php endif; ?>
-
-<?php if (hasPermission('roles.manage')): ?>
-<a href="roles.php"><span class="nav-icon">⚙</span> Roles & Permissions</a>
-<?php endif; ?>
-
-<?php if (hasPermission('devices.manage')): ?>
-<a href="devices.php"><span class="nav-icon">▣</span> Android Devices</a>
-<?php endif; ?>
-
-<?php if (hasPermission('reports.view')): ?>
-<a href="reports.php"><span class="nav-icon">▥</span> Reports</a>
-<?php endif; ?>
-
-<a href="../logout.php" class="logout"><span class="nav-icon">↪</span> Logout</a>
-
-</nav>
+        <div class="sidebar-label">MANAGEMENT</div>
+        <?php if (hasPermission('users.view')): ?>
+            <a href="users.php">♙ Users</a>
+        <?php endif; ?>
+        <?php if (hasPermission('roles.manage')): ?>
+            <a href="roles.php">⚙ Roles & Permissions</a>
+        <?php endif; ?>
+        <?php if (hasPermission('devices.manage')): ?>
+            <a href="devices.php">▣ Android Devices</a>
+        <?php endif; ?>
+        <?php if (hasPermission('reports.view')): ?>
+            <a href="reports.php">▥ Reports</a>
+            <a href="claimed.php">▤ Claimed Report</a>
+        <?php endif; ?>
+        <a href="../logout.php" class="logout">↪ Logout</a>
+    </nav>
 </aside>
 
 <div class="content">
@@ -1461,137 +1586,7 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
 
     </div>
 
-    <!-- Transaction details -->
-
-    <?php if ($detailId > 0): ?>
-
-        <div class="panel">
-            <div class="panel-header">
-                <h2>Transaction Details</h2>
-                <a href="transactions.php" class="btn btn-grey btn-small">
-                    ✕ Close Details
-                </a>
-            </div>
-
-            <?php if (!$selectedTransaction): ?>
-
-                <div class="empty">Transaction not found.</div>
-
-            <?php else: ?>
-
-                <div class="detail-grid">
-
-                    <div class="detail-item">
-                        <span>Transaction Code</span>
-                        <strong><span class="txn-code"><?= txnH($selectedTransaction['transaction_code'] ?: '-') ?></span></strong>
-                    </div>
-
-                    <div class="detail-item">
-                        <span>Amount</span>
-                        <strong>KSh <?= number_format((float)$selectedTransaction['amount'], 2) ?></strong>
-                    </div>
-
-                    <div class="detail-item">
-                        <span>Transaction Type</span>
-                        <strong><?= txnH($selectedTransaction['transaction_type']) ?></strong>
-                    </div>
-
-                    <div class="detail-item">
-                        <span>Handling Status</span>
-                        <strong>
-                            <span class="status <?= txnStatusClass($selectedTransaction['handling_status']) ?>">
-                                <?= txnH($selectedTransaction['handling_status']) ?>
-                            </span>
-                        </strong>
-                    </div>
-
-                    <div class="detail-item">
-                        <span>Sender Name</span>
-                        <strong><?= txnH($selectedTransaction['sender_name'] ?: '-') ?></strong>
-                    </div>
-
-                    <div class="detail-item">
-                        <span>Sender Phone</span>
-                        <strong><?= txnH($selectedTransaction['sender_phone'] ?: '-') ?></strong>
-                    </div>
-
-                    <div class="detail-item">
-                        <span>Sender Reference</span>
-                        <strong><?= txnH($selectedTransaction['sender_reference'] ?: '-') ?></strong>
-                    </div>
-
-                    <div class="detail-item">
-                        <span>Recipient Name</span>
-                        <strong><?= txnH($selectedTransaction['recipient_name'] ?: '-') ?></strong>
-                    </div>
-
-                    <div class="detail-item">
-                        <span>Recipient Phone</span>
-                        <strong><?= txnH($selectedTransaction['recipient_phone'] ?: '-') ?></strong>
-                    </div>
-
-                    <div class="detail-item">
-                        <span>Account Reference</span>
-                        <strong><?= txnH($selectedTransaction['account_reference'] ?: '-') ?></strong>
-                    </div>
-
-                    <div class="detail-item">
-                        <span>Transaction Date</span>
-                        <strong><?= txnDate($selectedTransaction['transaction_at']) ?></strong>
-                    </div>
-
-                    <div class="detail-item">
-                        <span>SMS Received</span>
-                        <strong><?= txnDate($selectedTransaction['sms_received_at']) ?></strong>
-                    </div>
-
-                    <div class="detail-item">
-                        <span>Receiving Device</span>
-                        <strong><?= txnH($selectedTransaction['device_name'] ?: 'Unknown device') ?></strong>
-                    </div>
-
-                    <div class="detail-item">
-                        <span>Device Code</span>
-                        <strong><?= txnH($selectedTransaction['device_code'] ?: '-') ?></strong>
-                    </div>
-
-                    <div class="detail-item">
-                        <span>SMS Processing Status</span>
-                        <strong><?= txnH($selectedTransaction['processing_status'] ?: '-') ?></strong>
-                    </div>
-
-                    <div class="detail-item">
-                        <span>SMS Category</span>
-                        <strong><?= txnH($selectedTransaction['message_category'] ?: '-') ?></strong>
-                    </div>
-
-                </div>
-
-                <?php if (!empty($selectedTransaction['processing_error'])): ?>
-                    <h3>SMS Processing Error</h3>
-                    <div class="detail-item error-box">
-                        <?= txnH($selectedTransaction['processing_error']) ?>
-                    </div>
-                <?php endif; ?>
-
-                <h3>Stored Transaction Data</h3>
-
-                <?php if ($rawDetails !== null): ?>
-                    <pre><?= txnH($rawDetails) ?></pre>
-                <?php else: ?>
-                    <div class="empty">No stored transaction details.</div>
-                <?php endif; ?>
-
-            <?php endif; ?>
-
-            <a href="transactions.php" class="btn btn-grey">
-                Close Details
-            </a>
-        </div>
-
-    <?php endif; ?>
-
-    <!-- Filters -->
+    <!-- Filters & Register -->
 
     <div class="panel">
 
@@ -1746,7 +1741,7 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
                             <td>
                                 <a
                                     class="btn btn-small"
-                                    href="<?= txnH(txnPageUrl($page) . '&details=' . (int)$transaction['id']) ?>"
+                                    href="<?= txnH(txnDetailsUrl((int)$transaction['id'], $page)) ?>"
                                 >
                                     View
                                 </a>
@@ -1821,7 +1816,7 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
                             <span class="muted">ID #<?= (int)$transaction['id'] ?></span>
                             <a
                                 class="btn btn-small"
-                                href="<?= txnH(txnPageUrl($page) . '&details=' . (int)$transaction['id']) ?>"
+                                href="<?= txnH(txnDetailsUrl((int)$transaction['id'], $page)) ?>"
                             >
                                 View Details
                             </a>
@@ -1882,6 +1877,151 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
 </div>
 </div>
 
+<!-- Front Pop-Up Transaction Details Modal -->
+<div
+    class="details-modal-backdrop <?= $detailId > 0 ? 'open' : '' ?>"
+    id="detailsModalBackdrop"
+    role="dialog"
+    aria-modal="true"
+    aria-labelledby="detailsModalTitle"
+    onclick="handleDetailsBackdropClick(event)"
+>
+    <div class="details-modal" onclick="event.stopPropagation()">
+        <div class="details-modal-header">
+            <h2 id="detailsModalTitle">
+                Transaction Details<?= $selectedTransaction && !empty($selectedTransaction['transaction_code']) ? ' · ' . txnH($selectedTransaction['transaction_code']) : ($detailId > 0 ? ' #' . $detailId : '') ?>
+            </h2>
+            <button
+                type="button"
+                class="btn btn-grey btn-small"
+                onclick="closeDetailsModal()"
+                aria-label="Close transaction details"
+            >✕</button>
+        </div>
+
+        <div class="details-modal-body">
+            <?php if ($detailId > 0): ?>
+                <?php if (!$selectedTransaction): ?>
+
+                    <div class="empty">Transaction not found.</div>
+
+                <?php else: ?>
+
+                    <div class="detail-grid">
+
+                        <div class="detail-item">
+                            <span>Transaction Code</span>
+                            <strong><span class="txn-code"><?= txnH($selectedTransaction['transaction_code'] ?: '-') ?></span></strong>
+                        </div>
+
+                        <div class="detail-item">
+                            <span>Amount</span>
+                            <strong>KSh <?= number_format((float)$selectedTransaction['amount'], 2) ?></strong>
+                        </div>
+
+                        <div class="detail-item">
+                            <span>Transaction Type</span>
+                            <strong><?= txnH($selectedTransaction['transaction_type']) ?></strong>
+                        </div>
+
+                        <div class="detail-item">
+                            <span>Handling Status</span>
+                            <strong>
+                                <span class="status <?= txnStatusClass($selectedTransaction['handling_status']) ?>">
+                                    <?= txnH($selectedTransaction['handling_status']) ?>
+                                </span>
+                            </strong>
+                        </div>
+
+                        <div class="detail-item">
+                            <span>Sender Name</span>
+                            <strong><?= txnH($selectedTransaction['sender_name'] ?: '-') ?></strong>
+                        </div>
+
+                        <div class="detail-item">
+                            <span>Sender Phone</span>
+                            <strong><?= txnH($selectedTransaction['sender_phone'] ?: '-') ?></strong>
+                        </div>
+
+                        <div class="detail-item">
+                            <span>Sender Reference</span>
+                            <strong><?= txnH($selectedTransaction['sender_reference'] ?: '-') ?></strong>
+                        </div>
+
+                        <div class="detail-item">
+                            <span>Recipient Name</span>
+                            <strong><?= txnH($selectedTransaction['recipient_name'] ?: '-') ?></strong>
+                        </div>
+
+                        <div class="detail-item">
+                            <span>Recipient Phone</span>
+                            <strong><?= txnH($selectedTransaction['recipient_phone'] ?: '-') ?></strong>
+                        </div>
+
+                        <div class="detail-item">
+                            <span>Account Reference</span>
+                            <strong><?= txnH($selectedTransaction['account_reference'] ?: '-') ?></strong>
+                        </div>
+
+                        <div class="detail-item">
+                            <span>Transaction Date</span>
+                            <strong><?= txnDate($selectedTransaction['transaction_at']) ?></strong>
+                        </div>
+
+                        <div class="detail-item">
+                            <span>SMS Received</span>
+                            <strong><?= txnDate($selectedTransaction['sms_received_at']) ?></strong>
+                        </div>
+
+                        <div class="detail-item">
+                            <span>Receiving Device</span>
+                            <strong><?= txnH($selectedTransaction['device_name'] ?: 'Unknown device') ?></strong>
+                        </div>
+
+                        <div class="detail-item">
+                            <span>Device Code</span>
+                            <strong><?= txnH($selectedTransaction['device_code'] ?: '-') ?></strong>
+                        </div>
+
+                        <div class="detail-item">
+                            <span>SMS Processing Status</span>
+                            <strong><?= txnH($selectedTransaction['processing_status'] ?: '-') ?></strong>
+                        </div>
+
+                        <div class="detail-item">
+                            <span>SMS Category</span>
+                            <strong><?= txnH($selectedTransaction['message_category'] ?: '-') ?></strong>
+                        </div>
+
+                    </div>
+
+                    <?php if (!empty($selectedTransaction['processing_error'])): ?>
+                        <h3>SMS Processing Error</h3>
+                        <div class="detail-item error-box">
+                            <?= txnH($selectedTransaction['processing_error']) ?>
+                        </div>
+                    <?php endif; ?>
+
+                    <h3>Stored Transaction Data</h3>
+
+                    <?php if ($rawDetails !== null): ?>
+                        <pre><?= txnH($rawDetails) ?></pre>
+                    <?php else: ?>
+                        <div class="empty">No stored transaction details.</div>
+                    <?php endif; ?>
+
+                <?php endif; ?>
+            <?php endif; ?>
+        </div>
+
+        <div class="details-modal-footer">
+            <button type="button" class="btn btn-grey" onclick="closeDetailsModal()">
+                Close Details
+            </button>
+        </div>
+    </div>
+</div>
+
 <script>
 function toggleSidebar() {
     const sidebar = document.getElementById('sidebar');
@@ -1905,8 +2045,29 @@ function closeSidebar() {
     }
 }
 
+function closeDetailsModal() {
+    const modal = document.getElementById('detailsModalBackdrop');
+    if (modal) {
+        modal.classList.remove('open');
+    }
+    document.body.classList.remove('modal-open');
+
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('details')) {
+        url.searchParams.delete('details');
+        window.history.replaceState({}, '', url.pathname + (url.searchParams.toString() ? '?' + url.searchParams.toString() : ''));
+    }
+}
+
+function handleDetailsBackdropClick(event) {
+    if (event.target === event.currentTarget) {
+        closeDetailsModal();
+    }
+}
+
 document.addEventListener('keydown', function (event) {
     if (event.key === 'Escape') {
+        closeDetailsModal();
         closeSidebar();
     }
 });
