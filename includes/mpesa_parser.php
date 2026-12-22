@@ -1,5 +1,95 @@
-
 <?php
+
+/**
+ * Normalize raw phone/reference token into sender_phone or sender_reference.
+ */
+function mpesaAssignSenderContact(array &$result, string $token): void
+{
+    $clean = trim($token);
+    if ($clean === '') {
+        return;
+    }
+
+    if (strpos($clean, '*') !== false || preg_match('/^(?:\+?254|0)[17]\d{7,8}$/', $clean)) {
+        $result['sender_phone'] = $clean;
+    } else {
+        $result['sender_reference'] = $clean;
+    }
+}
+
+/**
+ * Ordered list of incoming payment ("payment_received") template matchers.
+ * Add new template rules here in priority order as new M-Pesa formats appear.
+ */
+function mpesaReceivedPaymentMatchers(): array
+{
+    return [
+        // 1. Standard "You have received Ksh... from <NAME> <PHONE_OR_REF> on ..."
+        [
+            'pattern' => '/You have received\s+Ksh\s*[\d,]+(?:\.\d{1,2})?\s+from\s+(.+?)\s+((?:\+?254|0)\d{2,}\*+\d{2,}|\d{7,15})\s+on/i',
+            'extract' => static function (array $m, array &$result): void {
+                $result['sender_name'] = trim($m[1]);
+                mpesaAssignSenderContact($result, $m[2]);
+            },
+        ],
+
+        // 2. Lipa na M-Pesa Business / till format: "... received from <PHONE> <SENDER NAME>. New Account balance ..."
+        [
+            'pattern' => '/\breceived\s+from\s+((?:\+?254|0)\d{8,9})\s+(.+?)\.\s*(?:New\s+(?:Account|M-PESA)\s+balance|Transaction\s+cost)/i',
+            'extract' => static function (array $m, array &$result): void {
+                $result['sender_phone'] = trim($m[1]);
+                $result['sender_name'] = trim($m[2]);
+            },
+        ],
+
+		// 3. Bank-to-Till format: "... received from <CODE>-<BANK/SOURCE>:<REF>. New ... balance ..."
+		[
+			'pattern' => '/\breceived\s+from\s+([A-Z0-9]+-[^:]+):([^\.]+)\.\s*(?:New\s+(?:Merchant\s+)?(?:Account|M-?PESA)\s+balance|Transaction\s+cost)/i',
+			'extract' => static function (array $m, array &$result): void {
+				$result['sender_reference'] = trim($m[1] . ':' . $m[2]);
+				$parts = explode('-', $m[1], 2);
+				$result['sender_name'] = trim($parts[1] ?? $m[1]);
+			},
+		],
+
+		// 4. Till / Merchant payer format: "... received from <PHONE> <REF_ID> - <NAME>. New Merchant Account Balance ..."
+		[
+			'pattern' => '/\breceived\s+from\s+((?:\+?254|0)\d{8,9})\s+([A-Z0-9]+)\s*-\s*([^\.]+)\.\s*(?:New\s+(?:Merchant\s+)?(?:Account|M-?PESA)\s+balance|Transaction\s+cost)/i',
+			'extract' => static function (array $m, array &$result): void {
+				$result['sender_phone'] = trim($m[1]);
+				$result['sender_reference'] = trim($m[2]);
+				$result['sender_name'] = trim($m[3]);
+			},
+		],
+		
+		// 5. KopoKopo merchant format: "... received from <CODE>-<CHANNEL>:<MERCHANT>-<REF>. New ... balance ..."
+		[
+			'pattern' => '/\breceived\s+from\s+([A-Z0-9]+-[^:]+):([^\.]+)\.\s*(?:New\s+(?:Merchant\s+)?(?:Account|M-?PESA)\s+balance|Transaction\s+cost)/i',
+			'extract' => static function (array $m, array &$result): void {
+				$source = trim($m[1]);
+				$merchantAndRef = trim($m[2]);
+
+				$merchantName = $merchantAndRef;
+				$refSuffix = null;
+
+				if (preg_match('/^(.+?)-([A-Z0-9]+)$/i', $merchantAndRef, $parts)) {
+					$merchantName = trim($parts[1]);
+					$refSuffix = trim($parts[2]);
+				}
+
+				$result['sender_name'] = $merchantName;
+				$result['sender_reference'] = $refSuffix !== null
+					? ($source . ':' . $merchantName . ' (' . $refSuffix . ')')
+					: ($source . ':' . $merchantAndRef);
+			},
+		],
+        // Add future payment_received templates below as needed:
+        // [
+        //     'pattern' => '/.../i',
+        //     'extract' => static function (array $m, array &$result): void { ... },
+        // ],
+    ];
+}
 
 function parseMpesaMessage(string $sms): array
 {
@@ -68,25 +158,14 @@ function parseMpesaMessage(string $sms): array
         }
     }
 
-    // Money received.
-    if (preg_match(
-        '/You have received\s+Ksh\s*[\d,]+(?:\.\d{1,2})?\s+from\s+(.+?)\s+((?:\+?254|0)\d{2,}\*+\d{2,}|\d{7,15})\s+on/i',
-        $text,
-        $m
-    )) {
-        $result['category'] = 'payment_received';
-        $result['transaction_type'] = 'payment_received';
-        $result['sender_name'] = trim($m[1]);
-
-        if (strpos($m[2], '*') !== false) {
-            $result['sender_phone'] = $m[2];
-        } elseif (preg_match('/^(?:\+?254|0)\d{8,9}$/', $m[2])) {
-            $result['sender_phone'] = $m[2];
-        } else {
-            $result['sender_reference'] = $m[2];
+    // Money received (matches any registered payment_received template).
+    foreach (mpesaReceivedPaymentMatchers() as $matcher) {
+        if (preg_match($matcher['pattern'], $text, $m)) {
+            $result['category'] = 'payment_received';
+            $result['transaction_type'] = 'payment_received';
+            ($matcher['extract'])($m, $result);
+            return $result;
         }
-
-        return $result;
     }
 
     // Money sent to another person.
@@ -117,14 +196,22 @@ function parseMpesaMessage(string $sms): array
         return $result;
     }
 
-    // Balance notifications.
-    if (preg_match(
-        '/account balance|new M-PESA balance|your balance|balance was/i',
-        $text
-    )) {
-        $result['category'] = 'balance_notification';
-        return $result;
-    }
+	// Balance notifications (only when not a payment/transfer/reversal/withdrawal/deposit).
+	$hasTransactionVerb = preg_match(
+		'/\b(?:received|sent|reversed|withdrawn|withdraw|deposited|deposit)\b/i',
+		$text
+	);
+
+	if (
+		!$hasTransactionVerb &&
+		preg_match(
+			'/^(?:.*?\b)?(?:your\s+(?:account|m-?pesa)\s+balance\s+is|new\s+m-?pesa\s+balance\s+is|m-?pesa\s+balance\s+was)\b/i',
+			$text
+		)
+	) {
+		$result['category'] = 'balance_notification';
+		return $result;
+	}
 
     // Other recognized M-Pesa message.
     $result['category'] = 'other_mpesa';
