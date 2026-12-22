@@ -61,7 +61,7 @@ function mpesaReceivedPaymentMatchers(): array
 				$result['sender_name'] = trim($m[3]);
 			},
 		],
-		
+
 		// 5. KopoKopo merchant format: "... received from <CODE>-<CHANNEL>:<MERCHANT>-<REF>. New ... balance ..."
 		[
 			'pattern' => '/\breceived\s+from\s+([A-Z0-9]+-[^:]+):([^\.]+)\.\s*(?:New\s+(?:Merchant\s+)?(?:Account|M-?PESA)\s+balance|Transaction\s+cost)/i',
