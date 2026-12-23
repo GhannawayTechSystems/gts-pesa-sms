@@ -463,6 +463,20 @@ a {
     white-space: nowrap;
 }
 
+.product-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 5px 9px;
+    border: 1px solid #bae6fd;
+    border-radius: 8px;
+    background: var(--accent-light);
+    color: #0369a1;
+    font-size: 11px;
+    font-weight: 800;
+    letter-spacing: 0.02em;
+    flex-shrink: 0;
+}
+
 .live-indicator {
     display: inline-flex;
     align-items: center;
@@ -1448,7 +1462,8 @@ tbody tr:hover {
             onclick="toggleSidebar()"
         >☰</button>
         <div class="topbar-title">
-            <span class="topbar-title-text">GTS-Pesa Live Terminal</span>
+            <span class="product-badge">GTS-Pesa</span>
+            <span class="topbar-title-text">Live Terminal</span>
             <span class="live-indicator"><span class="live-dot"></span> LIVE FEED</span>
         </div>
     </div>
