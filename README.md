@@ -122,4 +122,4 @@ SQL schema files are located in `database/gts_pesa.sql` and `api/sms/sms_message
 
 ## License
 
-No license is currently specified. Add a license file before using or distributing this project publicly.
+This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
