@@ -354,7 +354,7 @@ CREATE TABLE `system_settings` (
 INSERT INTO `system_settings` (`id`, `setting_key`, `setting_value`, `updated_at`) VALUES
 (1, 'app_version', '1.0.0', '2026-11-25 06:24:09'),
 (2, 'app_build', '1', '2026-11-25 06:24:09'),
-(3, 'app_url', '', '2026-11-25 06:24:09'),
+(3, 'app_url', 'https://github.com/GhannawayTechSystems/gts-pesa-sms/releases/latest/download/GTS-PesaSMS.apk', '2026-11-25 06:24:09'),
 (4, 'app_notes', 'Initial GTS-Pesa release', '2026-11-25 06:24:09');
 
 -- --------------------------------------------------------
