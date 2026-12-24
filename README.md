@@ -1,6 +1,5 @@
 ## GTS Pesa SMS
-<img width="1344" height="756" alt="GTS-Pesa" src="https://github.com/user-attachments/assets/0e5d6f21-8d03-4484-879c-79f26e596284" />
-
+<img width="1344" height="756" alt="GTS-Pesa" src="https://github.com/user-attachments/assets/e0ab7396-0081-4d59-9a90-fd10da465d1d" />
 
 GTS Pesa SMS is a PHP-based administration and SMS transaction platform. It provides an admin dashboard, role-based access, transaction and claim management, device tracking, report generation, and API endpoints for connected devices and SMS history.
 
