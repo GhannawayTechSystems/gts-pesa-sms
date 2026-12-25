@@ -35,7 +35,7 @@ function mpesaReceivedPaymentMatchers(): array
 
         // 2. Lipa na M-Pesa Business / till format: "... received from <PHONE> <SENDER NAME>. New Account balance ..."
         [
-            'pattern' => '/\breceived\s+from\s+((?:\+?254|0)\d{8,9})\s+(.+?)\.\s*(?:New\s+(?:Account|M-PESA)\s+balance|Transaction\s+cost)/i',
+            'pattern' => '/\breceived\s+from\s+((?:\+?254|0)\d{8,9})\s+(?![A-Z0-9]+\s*-\s*)(.+?)\.\s*(?:New\s+(?:Account|M-PESA)\s+balance|Transaction\s+cost)/i',
             'extract' => static function (array $m, array &$result): void {
                 $result['sender_phone'] = trim($m[1]);
                 $result['sender_name'] = trim($m[2]);
@@ -44,7 +44,7 @@ function mpesaReceivedPaymentMatchers(): array
 
 		// 3. Bank-to-Till format: "... received from <CODE>-<BANK/SOURCE>:<REF>. New ... balance ..."
 		[
-			'pattern' => '/\breceived\s+from\s+([A-Z0-9]+-[^:]+):([^\.]+)\.\s*(?:New\s+(?:Merchant\s+)?(?:Account|M-?PESA)\s+balance|Transaction\s+cost)/i',
+            'pattern' => '/\breceived\s+from\s+(?![A-Z0-9]+-KOPOKOPO\b)([A-Z0-9]+-[^:]+):([^\.]+)\.\s*(?:New\s+(?:Merchant\s+)?(?:Account|M-?PESA)\s+balance|Transaction\s+cost)/i',
 			'extract' => static function (array $m, array &$result): void {
 				$result['sender_reference'] = trim($m[1] . ':' . $m[2]);
 				$parts = explode('-', $m[1], 2);
@@ -61,7 +61,7 @@ function mpesaReceivedPaymentMatchers(): array
 				$result['sender_name'] = trim($m[3]);
 			},
 		],
-
+		
 		// 5. KopoKopo merchant format: "... received from <CODE>-<CHANNEL>:<MERCHANT>-<REF>. New ... balance ..."
 		[
 			'pattern' => '/\breceived\s+from\s+([A-Z0-9]+-[^:]+):([^\.]+)\.\s*(?:New\s+(?:Merchant\s+)?(?:Account|M-?PESA)\s+balance|Transaction\s+cost)/i',
@@ -113,7 +113,7 @@ function parseMpesaMessage(string $sms): array
     // Identify common Safaricom M-Pesa message indicators.
     $isMpesa = preg_match(
         '/M-PESA|M-PESA Account|M-PESA balance|Pochi|Fuliza|'
-        . 'Confirmed\.|received Ksh|sent Ksh|reversed Ksh|'
+        . 'Confirmed\.|received\s+Ksh|Ksh\s*[\d,]+(?:\.\d{1,2})?\s+received|sent Ksh|reversed Ksh|'
         . 'withdraw Ksh|deposit Ksh/i',
         $text
     );
