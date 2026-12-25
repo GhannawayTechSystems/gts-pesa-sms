@@ -168,6 +168,25 @@ function parseMpesaMessage(string $sms): array
         }
     }
 
+    // Fallback for received-payment templates from banks, KopoKopo, and till-to-till
+    // that use different wording but still contain a received amount and sender.
+    if (preg_match('/(?:\b(?:received|credited)\b.*\bKsh\s*[\d,]+(?:\.\d{1,2})?|\bKsh\s*[\d,]+(?:\.\d{1,2})?.*\b(?:received|credited)\b)/i', $text)) {
+        $result['category'] = 'payment_received';
+        $result['transaction_type'] = 'payment_received';
+
+        if (preg_match('/\b(?:received|credited)\b.*?\bfrom\s+(.+?)(?:\s+on\s+|\.)/i', $text, $m)) {
+            $sender = trim($m[1]);
+            if ($sender !== '') {
+                mpesaAssignSenderContact($result, $sender);
+                if ($result['sender_phone'] === null && $result['sender_reference'] === null) {
+                    $result['sender_name'] = $sender;
+                }
+            }
+        }
+
+        return $result;
+    }
+
     // Money sent to another person.
     if (preg_match('/You have sent\s+Ksh/i', $text)) {
         $result['category'] = 'payment_sent';
