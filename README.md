@@ -24,6 +24,7 @@ Project repository: [GhannawayTechSystems/gts-pesa-sms-gateway](https://github.c
 - [Security](#security)
 - [Troubleshooting](#troubleshooting)
 - [Development](#development)
+- [License](#license)
 
 ## Features
 
@@ -396,4 +397,4 @@ When adding a new incoming SMS format:
 
 ## License
 
-No license file is currently included. Add a license before distributing this project outside the owning organization.
+This project is licensed under the [MIT License](LICENSE).
