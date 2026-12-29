@@ -923,6 +923,7 @@ $firstName = $_SESSION['full_name'] ?? 'Administrator';
     <title>My Payment Claims | GTS-Pesa</title>
 
     <!-- Modern Typography -->
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0%25' y1='0%25' x2='100%25' y2='100%25'%3E%3Cstop offset='0%25' stop-color='%2322d3ee'/%3E%3Cstop offset='100%25' stop-color='%2310b981'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect x='2' y='2' width='60' height='60' rx='16' fill='%2307151b' stroke='url(%23g)' stroke-width='3'/%3E%3Ccircle cx='49' cy='15' r='4.5' fill='%2310b981'/%3E%3Cpath d='M32 18c-8.3 0-15 6.5-15 14.5S23.7 47 32 47c7.4 0 13.6-5.2 14.8-12.2H32v-5.6h20.5v2.8C52.5 43.3 43.4 52.5 32 52.5S11.5 43.3 11.5 32 20.7 11.5 32 11.5c5.8 0 11 2.4 14.7 6.2l-4.2 4C39.8 19.4 36.1 18 32 18z' fill='url(%23g)'/%3E%3C/svg%3E">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
