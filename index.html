@@ -777,6 +777,48 @@
     details[open] summary:after { content: "−"; }
     details p { color: var(--muted); margin: 12px 0 0; font-size: 0.95rem; }
 
+    /* Contact Area */
+    .contact-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 18px;
+    }
+    .contact-card {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 24px;
+      border-radius: var(--radius);
+      border: 1px solid var(--line);
+      background: linear-gradient(155deg, rgba(14, 24, 36, 0.9), rgba(8, 15, 23, 0.94));
+      transition: transform 0.25s ease, border-color 0.25s ease;
+    }
+    .contact-card:hover {
+      transform: translateY(-4px);
+      border-color: rgba(16, 232, 162, 0.4);
+    }
+    .contact-card .feature-icon {
+      width: 44px;
+      height: 44px;
+      display: grid;
+      place-items: center;
+      border-radius: 12px;
+      color: var(--emerald);
+      background: rgba(16, 232, 162, 0.1);
+      border: 1px solid rgba(16, 232, 162, 0.2);
+      font-size: 1.2rem;
+    }
+    .contact-card h3 { margin: 4px 0 0; font-size: 1.04rem; color: var(--white); }
+    .contact-card p { margin: 0; font-size: 0.86rem; color: var(--muted); }
+    .contact-card .contact-value {
+      margin-top: auto;
+      padding-top: 8px;
+      font-family: var(--font-mono);
+      font-size: 0.8rem;
+      color: var(--emerald);
+      word-break: break-all;
+    }
+
     /* CTA */
     .cta { padding: 72px 0; }
     .cta-box {
@@ -815,7 +857,7 @@
       .terminal-frame:hover { transform: none; }
       .sms-float { position: static; margin-top: 16px; width: 100%; animation: none; }
       .features, .security-grid { grid-template-columns: repeat(2, 1fr); }
-      .steps { grid-template-columns: repeat(2, 1fr); }
+      .steps, .contact-grid { grid-template-columns: repeat(2, 1fr); }
     }
     @media (max-width: 680px) {
       .container { width: min(100% - 28px, 1240px); }
@@ -866,7 +908,7 @@
       section { padding: 56px 0; }
       .section-head { margin-bottom: 34px; }
       .cta-box { padding: 38px 18px; }
-      .features, .steps, .security-grid { grid-template-columns: 1fr; }
+      .features, .steps, .security-grid, .contact-grid { grid-template-columns: 1fr; }
       .footer-inner { align-items: flex-start; flex-direction: column; }
       .footer-links { gap: 12px 18px; }
     }
@@ -894,6 +936,7 @@
         <a href="#how-it-works">How it works</a>
         <a href="#security">Security</a>
         <a href="#faq">FAQs</a>
+        <a href="#contact">Contact</a>
         <a class="btn btn-outline" href="https://github.com/GhannawayTechSystems/gts-pesa-sms" target="_blank" rel="noopener">View on GitHub ↗</a>
       </nav>
     </div>
@@ -1062,23 +1105,11 @@
       </div>
     </section>
 
-    <div class="trust-strip">
-      <div class="container trust-inner">
-        <span>PHP-based administration</span>
-        <span>MySQL / MariaDB storage</span>
-        <span>Android SMS gateway</span>
-        <span>Role-based permissions</span>
-        <span>Designed for business workflows</span>
-      </div>
-    </div>
+    <div class="trust-strip"><div class="container trust-inner"><span>PHP-based administration</span><span>MySQL / MariaDB storage</span><span>Android SMS gateway</span><span>Role-based permissions</span><span>Designed for business workflows</span></div></div>
 
     <section id="features">
       <div class="container">
-        <div class="section-head">
-          <span class="kicker">Platform capabilities</span>
-          <h2>From payment notification to accountable action.</h2>
-          <p>GTS-Pesa brings the key stages of incoming payment handling together, helping teams reduce scattered records and improve visibility over who is handling each transaction.</p>
-        </div>
+        <div class="section-head"><span class="kicker">Platform capabilities</span><h2>From payment notification to accountable action.</h2><p>GTS-Pesa brings the key stages of incoming payment handling together, helping teams reduce scattered records and improve visibility over who is handling each transaction.</p></div>
         <div class="features">
           <article class="feature"><div class="feature-icon">↗</div><h3>Incoming SMS collection</h3><p>Receive SMS messages from registered Android gateway devices through authenticated API endpoints. Preserve raw message history for review and traceability.</p></article>
           <article class="feature"><div class="feature-icon">▤</div><h3>M-Pesa transaction parsing</h3><p>Recognize supported payment notification formats and organize transaction details such as transaction code, amount, sender information and transaction time.</p></article>
@@ -1095,16 +1126,12 @@
 
     <section class="workflow" id="how-it-works">
       <div class="container">
-        <div class="section-head">
-          <span class="kicker">How it works</span>
-          <h2>A connected payment-handling workflow.</h2>
-          <p>GTS-Pesa links a registered Android phone to the server-side transaction and administration workflow.</p>
-        </div>
+        <div class="section-head"><span class="kicker">How it works</span><h2>A connected payment-handling workflow.</h2><p>GTS-Pesa links a registered Android phone to the server-side transaction and administration workflow.</p></div>
         <div class="steps">
-          <article class="step"><div class="step-number">01</div><h3>Connect a gateway phone</h3><p>Install the GTS-Pesa Android gateway app, configure the server address and register the device with its credentials.</p></article>
-          <article class="step"><div class="step-number">02</div><h3>Receive payment messages</h3><p>The phone submits supported SMS messages to the PHP API over HTTPS using authenticated requests.</p></article>
-          <article class="step"><div class="step-number">03</div><h3>Review and claim payments</h3><p>Parsed payment records become available to authorized users for searching, claiming and verification.</p></article>
-          <article class="step"><div class="step-number">04</div><h3>Approve and report</h3><p>Authorized users process claims while managers review transaction reports and audit history.</p></article>
+          <article class="step"><div class="step-number">1</div><h3>Connect a gateway phone</h3><p>Install the GTS-Pesa Android gateway app, configure the server address and register the device with its credentials.</p></article>
+          <article class="step"><div class="step-number">2</div><h3>Receive payment messages</h3><p>The phone submits supported SMS messages to the PHP API over HTTPS using authenticated requests.</p></article>
+          <article class="step"><div class="step-number">3</div><h3>Review and claim payments</h3><p>Parsed payment records become available to authorized users for searching, claiming and verification.</p></article>
+          <article class="step"><div class="step-number">4</div><h3>Approve and report</h3><p>Authorized users process claims while managers review transaction reports and audit history.</p></article>
         </div>
       </div>
     </section>
@@ -1139,11 +1166,7 @@
 
     <section class="security" id="security">
       <div class="container">
-        <div class="section-head">
-          <span class="kicker">Security and administration</span>
-          <h2>Security-conscious by design.</h2>
-          <p>Payment operations need careful access control and dependable device communication. GTS-Pesa includes several controls that administrators should configure correctly before production deployment.</p>
-        </div>
+        <div class="section-head"><span class="kicker">Security and administration</span><h2>Security-conscious by design.</h2><p>Payment operations need careful access control and dependable device communication. GTS-Pesa includes several controls that administrators should configure correctly before production deployment.</p></div>
         <div class="security-grid">
           <article class="security-item"><h3>Signed device requests</h3><p>HMAC-SHA256 signatures, timestamp checks and one-time nonces help authenticate gateway requests and reduce replay risk.</p></article>
           <article class="security-item"><h3>Encrypted device secrets</h3><p>Registered device API secrets are stored using application-managed encryption. The encryption key must be kept private and backed up securely.</p></article>
@@ -1158,10 +1181,7 @@
 
     <section id="faq">
       <div class="container">
-        <div class="section-head">
-          <span class="kicker">Frequently asked questions</span>
-          <h2>What to know about GTS-Pesa.</h2>
-        </div>
+        <div class="section-head"><span class="kicker">Frequently asked questions</span><h2>What to know about GTS-Pesa.</h2></div>
         <div class="faq">
           <details><summary>What is GTS-Pesa?</summary><p>GTS-Pesa is a PHP-based administration and SMS transaction platform. It receives messages from registered Android devices, parses supported M-Pesa payment notifications and provides tools for transaction claims, approvals, device monitoring and reporting.</p></details>
           <details><summary>Does GTS-Pesa require an Android phone?</summary><p>The documented SMS collection workflow uses an Android phone running the GTS-Pesa gateway application. The phone needs the requested permissions, a configured server URL and a registered active device profile.</p></details>
@@ -1174,21 +1194,58 @@
       </div>
     </section>
 
+    <section id="contact">
+      <div class="container">
+        <div class="section-head">
+          <span class="kicker">Contact &amp; Setup Help</span>
+          <h2>Get in touch with Ghannaway Tech Systems.</h2>
+          <p>Reach out directly for installation support, server deployment, Android SMS gateway setup, or general enquiries about GTS-Pesa.</p>
+        </div>
+        <div class="contact-grid">
+          <a class="contact-card" href="tel:+254757041431">
+            <div class="feature-icon">📞</div>
+            <h3>Call Us</h3>
+            <p>Speak directly with our team for quick setup guidance.</p>
+            <span class="contact-value">+254 757 041 431</span>
+          </a>
+          <a class="contact-card" href="https://wa.me/254757041431?text=Hello%20Ghannaway%20Tech%20Systems%2C%20I%20need%20help%20setting%20up%20GTS-Pesa." target="_blank" rel="noopener">
+            <div class="feature-icon">💬</div>
+            <h3>WhatsApp</h3>
+            <p>Chat with us anytime for installation and configuration help.</p>
+            <span class="contact-value">Chat on WhatsApp ↗</span>
+          </a>
+          <a class="contact-card" href="sms:+254757041431">
+            <div class="feature-icon">✉</div>
+            <h3>SMS</h3>
+            <p>Send a text message with your question or callback request.</p>
+            <span class="contact-value">+254 757 041 431</span>
+          </a>
+          <a class="contact-card" href="mailto:ghannawaytechsystems@gmail.com?subject=GTS-Pesa%20Setup%20Help">
+            <div class="feature-icon">📧</div>
+            <h3>Email</h3>
+            <p>Send technical details, error logs, or deployment enquiries.</p>
+            <span class="contact-value">ghannawaytechsystems@gmail.com</span>
+          </a>
+        </div>
+      </div>
+    </section>
+
     <section class="cta">
       <div class="container">
         <div class="cta-box">
           <span class="kicker">GTS-Pesa by Ghannaway Tech Systems</span>
-          <h2>Bring structure to your incoming payment workflow.</h2>
-          <p>Explore the project, review the technical documentation or contact Ghannaway Tech Systems to discuss GTS-Pesa for your business environment.</p>
+          <h2>Need help setting up GTS-Pesa?</h2>
+          <p>Download the latest release, explore the technical documentation, or reach out to Ghannaway Tech Systems for setup help, server deployment, and Android gateway configuration.</p>
           <div class="hero-actions" style="justify-content:center">
             <a class="btn btn-primary" href="https://github.com/GhannawayTechSystems/gts-pesa-sms/releases" target="_blank" rel="noopener">Download from Releases ↓</a>
             <a class="btn btn-outline" href="https://github.com/GhannawayTechSystems/gts-pesa-sms" target="_blank" rel="noopener">View source on GitHub ↗</a>
           </div>
-          <div class="hero-actions" style="justify-content:center;margin-top:16px">
+          <p class="muted" style="margin:22px auto 12px;font-size:0.86rem;font-weight:600;color:#cfe2ee;">Contact for setup help:</p>
+          <div class="hero-actions" style="justify-content:center;margin-top:0">
             <a class="btn btn-outline" href="tel:+254757041431">📞 Call +254757041431</a>
-            <a class="btn btn-outline" href="https://wa.me/254757041431" target="_blank" rel="noopener">💬 WhatsApp</a>
+            <a class="btn btn-outline" href="https://wa.me/254757041431?text=Hello%20Ghannaway%20Tech%20Systems%2C%20I%20need%20help%20setting%20up%20GTS-Pesa." target="_blank" rel="noopener">💬 WhatsApp</a>
             <a class="btn btn-outline" href="sms:+254757041431">✉ SMS</a>
-            <a class="btn btn-outline" href="mailto:ghannawaytechsystems@gmail.com">📧 ghannawaytechsystems@gmail.com</a>
+            <a class="btn btn-outline" href="mailto:ghannawaytechsystems@gmail.com?subject=GTS-Pesa%20Setup%20Help">📧 ghannawaytechsystems@gmail.com</a>
           </div>
         </div>
       </div>
