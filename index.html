@@ -777,6 +777,107 @@
     details[open] summary:after { content: "−"; }
     details p { color: var(--muted); margin: 12px 0 0; font-size: 0.95rem; }
 
+    /* Pricing Section */
+    .pricing-grid {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 20px;
+      align-items: stretch;
+    }
+    .price-card {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      padding: 30px 26px;
+      border-radius: var(--radius);
+      border: 1px solid var(--line);
+      background: linear-gradient(155deg, rgba(14, 24, 36, 0.92), rgba(8, 15, 23, 0.95));
+      transition: transform 0.25s ease, border-color 0.25s ease;
+    }
+    .price-card:hover {
+      transform: translateY(-4px);
+      border-color: rgba(16, 232, 162, 0.35);
+    }
+    .price-card.featured {
+      border-color: rgba(16, 232, 162, 0.55);
+      background:
+        radial-gradient(ellipse at 50% 0%, rgba(16, 232, 162, 0.14), transparent 58%),
+        linear-gradient(155deg, rgba(15, 28, 40, 0.96), rgba(8, 15, 23, 0.98));
+      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45), 0 0 0 1px rgba(16, 232, 162, 0.15);
+    }
+    .price-badge {
+      position: absolute;
+      top: -12px;
+      right: 22px;
+      padding: 4px 12px;
+      border-radius: 999px;
+      background: linear-gradient(110deg, var(--cyan), var(--emerald));
+      color: #031512;
+      font-size: 0.72rem;
+      font-weight: 800;
+      font-family: var(--font-mono);
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      box-shadow: 0 6px 18px rgba(16, 232, 162, 0.3);
+    }
+    .price-name {
+      font-size: 1.05rem;
+      font-weight: 700;
+      color: var(--white);
+      margin: 0 0 6px;
+    }
+    .price-desc {
+      font-size: 0.88rem;
+      color: var(--muted);
+      margin: 0 0 20px;
+    }
+    .price-amount {
+      display: flex;
+      align-items: baseline;
+      gap: 6px;
+      margin-bottom: 6px;
+    }
+    .price-amount strong {
+      font-size: 2.6rem;
+      font-weight: 900;
+      letter-spacing: -0.04em;
+      color: var(--white);
+      font-family: var(--font-mono);
+    }
+    .price-amount span {
+      color: var(--muted);
+      font-size: 0.9rem;
+    }
+    .price-note {
+      font-size: 0.8rem;
+      color: var(--emerald);
+      font-family: var(--font-mono);
+      margin-bottom: 22px;
+      min-height: 1.3em;
+    }
+    .price-features {
+      list-style: none;
+      padding: 0;
+      margin: 0 0 26px;
+      border-top: 1px solid var(--line);
+      padding-top: 18px;
+      flex: 1;
+    }
+    .price-features li {
+      position: relative;
+      padding: 7px 0 7px 24px;
+      color: #c7d9e6;
+      font-size: 0.9rem;
+    }
+    .price-features li:before {
+      content: "✓";
+      position: absolute;
+      left: 0;
+      color: var(--emerald);
+      font-weight: 900;
+    }
+    .price-card .btn { width: 100%; }
+
     /* Contact Area */
     .contact-grid {
       display: grid;
@@ -858,6 +959,7 @@
       .sms-float { position: static; margin-top: 16px; width: 100%; animation: none; }
       .features, .security-grid { grid-template-columns: repeat(2, 1fr); }
       .steps, .contact-grid { grid-template-columns: repeat(2, 1fr); }
+      .pricing-grid { grid-template-columns: 1fr; max-width: 520px; margin-inline: auto; }
     }
     @media (max-width: 680px) {
       .container { width: min(100% - 28px, 1240px); }
@@ -935,6 +1037,7 @@
         <a href="#features">Features</a>
         <a href="#how-it-works">How it works</a>
         <a href="#security">Security</a>
+        <a href="#pricing">Pricing</a>
         <a href="#faq">FAQs</a>
         <a href="#contact">Contact</a>
         <a class="btn btn-outline" href="https://github.com/GhannawayTechSystems/gts-pesa-sms" target="_blank" rel="noopener">View on GitHub ↗</a>
@@ -1176,6 +1279,71 @@
           <article class="security-item"><h3>Operational safeguards</h3><p>Use strong administrator credentials, least-privilege database access, secure backups and restricted setup/configuration files.</p></article>
         </div>
         <p class="muted" style="text-align:center;margin-top:22px;font-size:0.82rem;">No software can guarantee absolute security. Production security depends on correct server configuration, credential handling, updates and operational practices.</p>
+      </div>
+    </section>
+
+    <section id="pricing">
+      <div class="container">
+        <div class="section-head">
+          <span class="kicker">Simple Pricing</span>
+          <h2>Choose the plan that fits your business.</h2>
+          <p>Start with flexible monthly billing, save 17% on the yearly plan, or contact us for a tailored enterprise setup.</p>
+        </div>
+        <div class="pricing-grid">
+          <article class="price-card">
+            <h3 class="price-name">Monthly</h3>
+            <p class="price-desc">Flexible billing for growing teams and businesses.</p>
+            <div class="price-amount">
+              <strong>$9</strong>
+              <span>/ month</span>
+            </div>
+            <div class="price-note">Billed monthly • Cancel anytime</div>
+            <ul class="price-features">
+              <li>Full GTS-Pesa web dashboard</li>
+              <li>Android SMS gateway integration</li>
+              <li>Payment claims &amp; approval workflow</li>
+              <li>Role-based access &amp; permissions</li>
+              <li>Reports &amp; audit history</li>
+            </ul>
+            <a class="btn btn-outline" href="#contact">Get Started</a>
+          </article>
+
+          <article class="price-card featured">
+            <span class="price-badge">Save 17%</span>
+            <h3 class="price-name">Yearly</h3>
+            <p class="price-desc">Best value for year-round payment operations.</p>
+            <div class="price-amount">
+              <strong>$90</strong>
+              <span>/ year</span>
+            </div>
+            <div class="price-note">$7.50/month • Save $18/yr (2 months free)</div>
+            <ul class="price-features">
+              <li>Everything in Monthly</li>
+              <li>Save 17% compared to monthly billing</li>
+              <li>Priority setup &amp; update guidance</li>
+              <li>Gateway device monitoring support</li>
+              <li>Annual peace of mind</li>
+            </ul>
+            <a class="btn btn-primary" href="#contact">Choose Yearly Plan</a>
+          </article>
+
+          <article class="price-card">
+            <h3 class="price-name">Custom</h3>
+            <p class="price-desc">Tailored deployment, integrations, and dedicated support.</p>
+            <div class="price-amount">
+              <strong>Custom</strong>
+            </div>
+            <div class="price-note">Based on your requirements</div>
+            <ul class="price-features">
+              <li>Multi-branch or high-volume setups</li>
+              <li>Custom server &amp; HTTPS deployment</li>
+              <li>Workflow &amp; reporting customizations</li>
+              <li>Dedicated onboarding &amp; training</li>
+              <li>Direct priority support channel</li>
+            </ul>
+            <a class="btn btn-outline" href="#contact">Contact Us</a>
+          </article>
+        </div>
       </div>
     </section>
 
