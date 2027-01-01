@@ -376,13 +376,6 @@ CREATE TABLE `users` (
   `updated_at` timestamp NOT NULL DEFAULT current_timestamp() ON UPDATE current_timestamp()
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
---
--- Dumping data for table `users`
---
-
-INSERT INTO `users` (`id`, `full_name`, `username`, `email`, `phone`, `password_hash`, `is_active`, `last_login_at`, `created_at`, `updated_at`) VALUES
-(1, 'Ghannaway Tech Systems', 'gts', 'ghannawaytechsystems@gmail.com', '+254757041431', '$2y$10$vRA6cIxLaQIf6ou/9Ctghuuw4XB7sn8iaOWZ8lhmtcxP6N8ZuW9/i', 1, NULL, '2026-11-24 17:30:20', '2026-11-25 12:50:31');
-
 -- --------------------------------------------------------
 
 --
